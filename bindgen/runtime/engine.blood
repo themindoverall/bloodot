@@ -1,0 +1,250 @@
+/// The hand-written half of `gd`: the sealed call path that every generated method uses.
+///
+/// Game code may name [[Godot]] in `needs`, but the only thing it can do with it is run a
+/// [[Call]], and only this package can build one. `priv` fields refuse construction from other
+/// packages but not reads, so nothing here trusts a value merely because it was copied out.
+namespace gd
+
+/// The engine, as game code sees it.
+pub service Godot {
+    fn call(c: Call) -> Reply
+}
+
+/// Which object: the instance id Godot never reuses, and the address it had.
+@derive(Copy)
+pub struct Obj { priv id: u64, priv ptr: u64 }
+
+impl std.Eq for Obj {
+    fn eq(a: Obj, b: Obj) -> bool { a.id == b.id }
+}
+
+/// One typed engine call.
+pub struct Call {
+    priv id: u32
+    priv spec: view str
+    priv obj: Obj
+    priv args: view [u64]
+    priv texts: view [view str]
+}
+
+/// The result of the call with the same id.
+pub struct Reply {
+    priv id: u32
+    priv words: [u64; 8]
+    priv text: str
+}
+
+/// What is being called, such as `m Node2D get_position 3341600327 >1`. For recording layers.
+pub fn Call.describe(c: Call) -> str { c.spec.to_owned() }
+
+/// Sends calls to Godot. Glue provides it.
+pub layer LiveGodot: Godot needs { bloodot.Ptrcall } {
+    fn call(c: Call) -> Reply {
+        send_texts(c.id, c.spec, c.texts)
+        let words: [u64; 8] = [0u64; 8]
+        let status = bloodot.Ptrcall.call(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, mut words)
+        // C has already reported why. The trap firewall contains this.
+        if status == 0u8 { stop() }
+        let text = if status == 2u8 { take_text(words[0]) } else { "" }
+        Reply { id: c.id, words, text }
+    }
+}
+
+priv fn take_text(len: u64) -> str needs { bloodot.Ptrcall } {
+    let buf = std.bytes.Bytes.zeroed(len)
+    let bytes = buf.slice_mut(0u64, len)
+    bloodot.Ptrcall.take_text(mut bytes)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+/// Its own function because Blood 0.0.19 cannot lower a loop that indexes a view held in a
+/// field (`invalid_bir (rule 33)`).
+priv fn send_texts(id: u32, spec: view str, texts: [view str]) needs { bloodot.Ptrcall } {
+    for i in 0u64..texts.len() {
+        if bloodot.Ptrcall.text(id, spec, i.to_u32(), texts[i]) == 0u8 { stop() }
+    }
+}
+
+priv fn stop() { assert false }
+
+// -------- calls by result type --------
+
+priv fn run(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Reply needs { Godot } {
+    let r = Godot.call(Call { id, spec, obj, args, texts })
+    // A game's own layer could answer with another call's reply, which would be read as the
+    // wrong type.
+    if r.id != id { stop() }
+    r
+}
+
+priv fn call_void(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) needs { Godot } {
+    let _ = run(id, spec, obj, args, texts)
+}
+
+priv fn call_u64(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> u64 needs { Godot } {
+    run(id, spec, obj, args, texts).words[0]
+}
+
+priv fn call_i64(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> i64 needs { Godot } {
+    from_u64(run(id, spec, obj, args, texts).words[0])
+}
+
+priv fn call_f64(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> f64 needs { Godot } {
+    std.f64.from_bits(run(id, spec, obj, args, texts).words[0])
+}
+
+/// Godot writes a bool result as one byte.
+priv fn call_bool(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> bool needs { Godot } {
+    run(id, spec, obj, args, texts).words[0] & 255u64 != 0u64
+}
+
+priv fn call_str(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> str needs { Godot } {
+    let r = run(id, spec, obj, args, texts)
+    std.mem.take(mut r.text)
+}
+
+priv fn call_pod<T: Pod>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> T needs { Godot } {
+    let r = run(id, spec, obj, args, texts)
+    Pod.from_words(r.words)
+}
+
+/// An object the engine owns, or `None` for null.
+priv fn call_obj<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Option<T> needs { Godot } {
+    let r = run(id, spec, obj, args, texts)
+    if r.words[0] == 0u64 { return .None }
+    .Some(typed(Obj { id: r.words[0], ptr: r.words[1] }))
+}
+
+/// A `RefCounted` result, which arrives with a reference the caller must release.
+priv fn call_ref<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Option<Ref<T>> needs { Godot } {
+    match call_obj<T>(id, spec, obj, args, texts) {
+        .Some(h) => .Some(Ref { h }),
+        .None => .None,
+    }
+}
+
+/// Results Godot marks `required`, which are never null.
+priv fn must_obj<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> T needs { Godot } {
+    let r = run(id, spec, obj, args, texts)
+    if r.words[0] == 0u64 { stop() }
+    typed(Obj { id: r.words[0], ptr: r.words[1] })
+}
+
+priv fn must_ref<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Ref<T> needs { Godot } {
+    Ref { h: must_obj(id, spec, obj, args, texts) }
+}
+
+// -------- arguments --------
+
+@overflow(wrap)
+priv fn from_u64(x: u64) -> i64 { x.to_i64() }
+
+@overflow(wrap)
+priv fn w_i64(x: i64) -> u64 { x.to_u64() }
+
+priv fn w_f64(x: f64) -> u64 { std.f64.to_bits(x) }
+
+priv fn w_bool(x: bool) -> u64 { if x { 1u64 } else { 0u64 } }
+
+/// The two argument words of an object that may be null.
+priv fn w_id<T: Class>(o: Option<T>) -> u64 {
+    match o { .Some(h) => Class.obj(h).id, .None => 0u64 }
+}
+
+priv fn w_ptr<T: Class>(o: Option<T>) -> u64 {
+    match o { .Some(h) => Class.obj(h).ptr, .None => 0u64 }
+}
+
+// -------- classes and handles --------
+
+/// An engine class. Every generated handle implements it; game code only names it in bounds.
+pub trait Class {
+    fn key() -> ClassKey<Self>
+    fn from_checked(c: Checked) -> Self
+    fn obj(this: Self) -> Obj
+}
+
+/// Names class `T` to the engine.
+pub struct ClassKey<T> {
+    priv id: u32
+    priv create: str
+    priv cast: str
+}
+
+/// An object known to be of class `class`. The handle constructors compare it with their own
+/// class, so a game type that borrows another class's [[ClassKey]] still cannot forge a handle.
+@derive(Copy)
+pub struct Checked { priv class: u32, priv obj: Obj }
+
+priv fn open(c: Checked, class: u32) -> Obj {
+    if c.class != class { stop() }
+    c.obj
+}
+
+priv fn typed<T: Class>(obj: Obj) -> T {
+    let key: ClassKey<T> = Class.key()
+    Class.from_checked(Checked { class: key.id, obj })
+}
+
+/// The object as a `T`, if it is one.
+pub fn cast<T: Class, F: Class>(from: F) -> Option<T> needs { Godot } {
+    let key: ClassKey<T> = Class.key()
+    call_obj(key.id + 1u32, key.cast, Class.obj(from), [], [])
+}
+
+/// Turns the object pointer glue holds into a typed handle. Only glue holds `Ptrcall`; it must
+/// name the class the object really has.
+pub fn handle<T: Class>(obj: bloodot.ObjectPtr) -> T needs { bloodot.Ptrcall } {
+    typed(Obj { id: bloodot.Ptrcall.object_id(obj.raw), ptr: obj.raw })
+}
+
+// -------- ownership --------
+
+/// A strong reference to a `RefCounted` object. Release it, or share it and release both.
+pub linear struct Ref<T> { priv h: T }
+
+/// The weak handle, for calling methods and passing to setters. It does not keep the object.
+pub fn Ref.get<T: Class + std.Copy>(r: Ref<T>) -> T { r.h }
+
+pub fn Ref.share<T: Class + std.Copy>(r: Ref<T>) -> Ref<T> needs { Godot } {
+    call_void(1u32, "+", Class.obj(r.h), [], [])
+    Ref { h: r.h }
+}
+
+pub fn Ref.release<T: Class>(move r: Ref<T>) needs { Godot } {
+    let Ref { h } = move r
+    call_void(2u32, "-", Class.obj(h), [], [])
+}
+
+/// A new object with no owner yet. Give a node a parent with [[Fresh.add_to]], or free it.
+pub linear struct Fresh<T> { priv h: T }
+
+pub fn Fresh.get<T: Class + std.Copy>(f: Fresh<T>) -> T { f.h }
+
+pub fn Fresh.free<T: Class>(move f: Fresh<T>) needs { Godot } {
+    let Fresh { h } = move f
+    call_void(3u32, "f", Class.obj(h), [], [])
+}
+
+/// Adds the node under `parent`, which owns it from now on.
+pub fn Fresh.add_to<T: IsNode>(move f: Fresh<T>, parent: Node) -> T needs { Godot } {
+    let Fresh { h } = move f
+    parent.add_child(IsNode.node(h), false, .Disabled)
+    h
+}
+
+/// `Node` and every class under it.
+pub trait IsNode {
+    fn node(this: Self) -> Node
+}
+
+priv fn no_obj() -> Obj { Obj { id: 0u64, ptr: 0u64 } }
+
+priv fn create_fresh<T: Class>() -> Fresh<T> needs { Godot } { Fresh { h: construct() } }
+
+priv fn create_ref<T: Class>() -> Ref<T> needs { Godot } { Ref { h: construct() } }
+
+priv fn construct<T: Class>() -> T needs { Godot } {
+    let key: ClassKey<T> = Class.key()
+    must_obj(key.id, key.create, no_obj(), [], [])
+}

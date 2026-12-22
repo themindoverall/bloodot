@@ -1,0 +1,80 @@
+namespace bloodot_cli
+
+test "a compiler finding keeps its code and place" {
+    let d = blood_diagnostic("[contract] rejected type_argument: this target takes 2 type arguments (`f<u64>(x)`) (Ball.ready) (in game/src/ball.blood:5:1)")
+    assert d.code == "blood:type_argument" && d.message.starts_with("this target takes 2")
+    assert d.path == Option.Some("game/src/ball.blood") && d.line == Option.Some(5u64) && d.col == Option.Some(1u64)
+}
+
+test "a syntax error keeps its place too" {
+    let d = blood_diagnostic("[load] rejected syntax_error: expected a name (game/src/a.blood) at game/src/a.blood:6:10\n --> game/src/a.blood:6:10\n  |\n6 | fn oops( {")
+    assert d.code == "blood:syntax_error" && d.message == "expected a name (game/src/a.blood)"
+    assert d.path == Option.Some("game/src/a.blood") && d.line == Option.Some(6u64) && d.col == Option.Some(10u64)
+}
+
+test "a type error's place comes before its expression number" {
+    let d = blood_diagnostic("[check] rejected type_mismatch: expected `i64`, found `str` (game.ball.Ball.get_bounces) at game/src/ball.blood:58:43 (expr 0)")
+    assert d.message == "expected `i64`, found `str` (game.ball.Ball.get_bounces)"
+    assert d.path == Option.Some("game/src/ball.blood") && d.line == Option.Some(58u64) && d.col == Option.Some(43u64)
+}
+
+test "a finding in a form this does not know is passed on whole" {
+    let d = blood_diagnostic("something new")
+    assert d.code == "blood" && d.message == "something new" && d.path.is_none()
+}
+
+priv fn answer(code: u8, stdout: str) -> std.sys.Output {
+    std.sys.Output { status: std.sys.Exit.Code { code }, stdout: stdout.clone(), stderr: "" }
+}
+
+test "blood's refusals, silence and noise all become diagnostics" {
+    assert blood_problems(answer(0u8, "{\"ok\":true,\"diagnostics\":[]}"), "/p").len() == 0
+    let refused = blood_problems(answer(1u8, "{\"ok\":false,\"error\":\"workspace_refused\",\"message\":\"/p/game/package.blood: 1:16: no field\"}"), "/p")
+    assert refused[0].code == "blood:workspace_refused" && refused[0].message == "game/package.blood: 1:16: no field"
+    assert blood_problems(answer(101u8, "boom"), "/p")[0].code == "blood_failed"
+    assert blood_problems(answer(1u8, "{\"ok\":true,\"diagnostics\":[]}"), "/p").len() == 1
+}
+
+priv fn on_line(line: u64) -> Diagnostic {
+    Diagnostic { code: "x", message: "m", path: .Some("a"), line: .Some(line) }
+}
+
+test "errors in the glue show only when the game has none" {
+    let glue = "[check] rejected unbound_name: Ball is not bound at glue/src/glue.blood:26:9 (expr 1)"
+    let game = "[load] rejected syntax_error: expected a name at game/src/a.blood:6:10"
+    let both_ways = blood_problems(answer(1u8, "{\"ok\":false,\"diagnostics\":[\"${glue}\",\"${game}\"]}"), "/p")
+    assert both_ways.len() == 1 && both_ways[0].code == "blood:syntax_error"
+    assert blood_problems(answer(1u8, "{\"ok\":false,\"diagnostics\":[\"${glue}\"]}"), "/p").len() == 1
+}
+
+test "diagnostics sort by file, then line as a number" {
+    let ds: Vec<Diagnostic> = [on_line(10u64), on_line(9u64), diagnostic("z", "no place", "")]
+    sort_diagnostics(mut ds)
+    assert ds[0].code == "z" && ds[1].line == Option.Some(9u64) && ds[2].line == Option.Some(10u64)
+}
+
+test "a run is judged by what Godot said, not only by its status" {
+    let ok = judge(.Code { code: 0u8 }, "[Ball] ready\n", 0u64)
+    assert ok.0 == EXIT_OK && ok.1.len() == 0
+    let trap = judge(.Code { code: 0u8 }, "ERROR: bloodot_trap: Blood trapped in Ball.process (slot 2, code 4): trap: bounds_check in game:game.ball.Ball.process#7a at game/src/ball.blood:31: index 7 out of bounds for len 0. This instance is disabled.\n", 0u64)
+    assert trap.0 == EXIT_TRAP && trap.1[0].path == Option.Some("game/src/ball.blood") && trap.1[0].line == Option.Some(31u64)
+    let unloaded = judge(.Code { code: 0u8 }, "ERROR: Error loading extension: 'res://_gen/game.gdextension'.\nERROR: Cannot get class 'Ball'.\n", 0u64)
+    assert unloaded.0 == EXIT_FAILED && unloaded.1[0].code == "extension_not_loaded" && unloaded.1[1].code == "unknown_class"
+    assert judge(.Code { code: 3u8 }, "", 0u64).0 == EXIT_FAILED
+    assert judge(.Code { code: 134u8 }, "", 0u64).0 == EXIT_ENGINE
+    assert judge(.Signal { number: 11u8 }, "", 0u64).0 == EXIT_ENGINE
+    assert judge(.TimedOut, "", 5u64).1[0].code == "godot_timeout"
+}
+
+test "a scene may be named from godot/ or from the project" {
+    assert scene_path("scenes/a.tscn") == "res://scenes/a.tscn"
+    assert scene_path("godot/scenes/a.tscn") == "res://scenes/a.tscn"
+    assert scene_path("res://a.tscn") == "res://a.tscn" && scene_path("uid://x") == "uid://x" && scene_path("") == ""
+}
+
+test "ffi fields are found, but not in comments, strings or longer names" {
+    assert ffi_fields(scaffold.GAME_PACKAGE).len() == 0
+    assert ffi_fields("Package {\n    name: \"ffi: x\" // ffi: no\n    my_ffi: 1\n}\n").len() == 0
+    assert ffi_fields("Package {\n    ffi: Ffi {}\n}\n") == [("ffi", 2u64)]
+    assert ffi_fields("Dep { name: \"bloodot\", allow_ffi : true }") == [("allow_ffi", 1u64)]
+}

@@ -1,0 +1,43 @@
+/// What `bloodot gen` would write for a game that uses `gd`: raw calls are provided here, and
+/// game code runs in functions that hold only `gd.Godot`.
+namespace gd_glue
+
+@export("bloodot_init")
+pub fn init(get_proc_addr: u64, library: u64, init_out: u64) -> u8 {
+    provide { bloodot.Raw } { bloodot.bootstrap(get_proc_addr, library, init_out, .Scene) }
+}
+
+@export("bloodot_dispatch")
+pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f64) -> u32 {
+    provide { bloodot.Raw, bloodot.Ptrcall, gd.LiveGodot } {
+        if class_id == bloodot.glue.SYSTEM_CLASS {
+            register()
+        } else if slot >= bloodot.glue.SLOT_METHOD {
+            let object = bloodot.Instance { raw: inst_raw }.object()
+            bloodot.CallCtx { raw: ctx_raw }.ret_str(call(slot, gd.handle(object)))
+        }
+    }
+    bloodot.glue.DISPATCH_OK
+}
+
+priv fn call(slot: u32, node: gd.Node2D) -> str needs { gd.Godot } {
+    match slot {
+        16u32 => gd_game.run(node),
+        17u32 => {
+            gd_game.use_after_free(node)
+            "survived"
+        },
+        18u32 => gd_game.timing(node),
+        _ => gd_game.after_a_trap(node),
+    }
+}
+
+priv fn register() needs { bloodot.Raw } {
+    let methods = [
+        bloodot.MethodSpec { name: name.clone(), params: [], returns: .String, get: "", set: "" }
+        for name in ["run", "use_after_free", "timing", "after_a_trap"]
+    ]
+    bloodot.glue.register(
+        0u32, bloodot.ClassSpec { name: "GdProbe", base: "Node2D" }, [], [], methods, [],
+    )
+}

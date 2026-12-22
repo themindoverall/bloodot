@@ -1,0 +1,80 @@
+/// `bloodot sync`: writes everything that follows from the sources. A second run changes nothing.
+namespace bloodot_cli
+
+/// The packages of every project.
+pub const GAME: str = "game"
+pub const GLUE: str = "glue"
+
+/// [[sync]] for the project around the folder `start`.
+pub fn sync_in(start: str, upgrade: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    sync(open_project(start)?, upgrade, mut report)?
+}
+
+pub fn sync(p: Project, upgrade: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let runtime = runtime_files(runtime_home()?)?
+    let here = config.Lock {
+        blood: blood_version(p.root)?,
+        // Only `run` needs Godot, so a machine without it can still check and build.
+        godot: try { godot_version(p.root)? } catch { _ => "" },
+        runtime: runtime_hash(runtime),
+    }
+    let lock = settle_lock(p, here, upgrade)?
+
+    put_runtime(p.root, runtime, mut report.changed)?
+    put(p.root, "godot/${godot.EXTENSION}", godot.extension_file(p.config.godot), mut report.changed)?
+    let project_file = "godot/project.godot"
+    let current = try { std.sys.Fs.read_text(p.at(project_file))? } catch {
+        _ => fail failure(EXIT_USAGE, "no_godot_project", "cannot read `${project_file}`", "restore it from version control: it belongs to you, so bloodot does not replace it"),
+    }
+    put(p.root, project_file, godot.apply(current, godot.settings(p.config)), mut report.changed)?
+    let list_file = "godot/.godot/extension_list.cfg"
+    let list = std.sys.Fs.read_text(p.at(list_file)) ?? ""
+    put(p.root, list_file, godot.with_extension_listed(list), mut report.changed)?
+
+    sync_glue(p, mut report)?
+    put(p.root, config.LOCK, lock.render(), mut report.changed)?
+    EXIT_OK
+}
+
+/// The lock to write: the committed one, completed with versions it did not know yet.
+priv fn settle_lock(p: Project, here: config.Lock, upgrade: bool) -> config.Lock needs { std.sys.Fs } fails { Failure } {
+    let path = p.at(config.LOCK)
+    if !is_there(path) { return here.clone() }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail cannot("read", path) }
+    let locked = try { config.parse_lock(text)? } catch { e => fail config_failure(e, config.LOCK) }
+    let drift = locked.drift(here)
+    if drift.len() > 0u64 && !upgrade {
+        let d = diagnostic(
+            "version_drift", "this machine does not match `bloodot.lock`: ${std.text.join(drift, "; ")}",
+            "install the locked versions, or move the project to these with `bloodot sync --upgrade`",
+        )
+        d.path = .Some(config.LOCK)
+        fail Failure { exit: EXIT_TOOLCHAIN, diagnostics: [d] }
+    }
+    let keep_godot = here.godot == ""
+    config.Lock {
+        blood: here.blood.clone(),
+        godot: if keep_godot { locked.godot.clone() } else { here.godot.clone() },
+        runtime: here.runtime.clone(),
+    }
+}
+
+/// Generates the glue. Code that does not compile can hide a class from `blood map`, so when
+/// that step fails the compiler's own findings are the better answer.
+priv fn sync_glue(p: Project, mut report: Report) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    try {
+        let _ = generate(p.root, GAME, GLUE, .None, false, mut report)?
+    } catch {
+        Failure { exit, diagnostics } => {
+            let problems = check_game(p.root, [GAME]) ?? []
+            fail if problems.len() > 0u64 { Failure { exit: EXIT_FAILED, diagnostics: problems } } else { Failure { exit, diagnostics } }
+        },
+    }
+}
+
+/// What `blood check` says about `targets`, or about the whole workspace when there are none.
+pub fn check_game(root: str, targets: [str]) -> Vec<Diagnostic> needs { std.sys.Process } fails { Failure } {
+    let args: Vec<str> = ["--json", "check"]
+    for t in targets { args.push(t.clone()) }
+    blood_problems(capture("blood", args, root, BLOOD_SECONDS)?, root)
+}

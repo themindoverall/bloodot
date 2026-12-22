@@ -4,7 +4,7 @@ Package {
     ffi: Ffi {
         symbols: ["bloodot_*"]
         common: Link {
-            c_sources: ["csrc/bloodot_c.c"]
+            c_sources: ["csrc/bloodot_c.c", "csrc/bloodot_ptrcall.c"]
             include_dirs: ["csrc"]
         }
     }

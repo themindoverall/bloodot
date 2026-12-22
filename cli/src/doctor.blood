@@ -1,0 +1,75 @@
+/// `bloodot doctor`: what this machine has, and what each missing thing stops.
+namespace bloodot_cli
+
+/// `project` is `None` outside a project, where only the tools can be looked at.
+pub fn doctor(project: Option<Project>, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cwd = if project is .Some(p) { p.root.clone() } else { "" }
+    let minimum = if project is .Some(p) { p.config.godot.clone() } else { "4.8" }
+
+    let blood: Result<str, Failure> = try blood_version(cwd)
+    tool(mut report, "blood", move blood, "", "everything")
+    let godot: Result<str, Failure> = try godot_version(cwd)
+    tool(mut report, "godot", move godot, minimum, "`run`")
+    let clang: Result<str, Failure> = try first_line("clang", ["--version"], cwd)
+    tool(mut report, "clang", move clang, "", "`build` and `run`: Blood links with it")
+    let runtime: Result<str, Failure> = try runtime_home()
+    tool(mut report, "runtime", move runtime, "", "`new`, `sync`, `check`, `build` and `run`")
+
+    // Nothing here needs a virtual display yet, so its absence is not a failure.
+    let xvfb: Result<str, Failure> = try first_line("xvfb-run", ["--help"], cwd)
+    report.probes.push(match xvfb {
+        .Ok(_) => probe("xvfb-run", "ok", "found", ""),
+        .Err(_) => probe("xvfb-run", "missing", "optional", "drawing a game on a machine without a display; `run --headless` works without it"),
+    })
+    if project is .Some(p) { writable(p, mut report) } else {
+        report.probes.push(probe("project", "skipped", "no bloodot.toml here or above", ""))
+    }
+    if report.diagnostics.len() > 0u64 { EXIT_TOOLCHAIN } else { EXIT_OK }
+}
+
+priv fn probe(name: str, status: str, detail: str, blocks: str) -> Probe {
+    Probe { name: name.clone(), status: status.clone(), detail: detail.clone(), blocks: blocks.clone() }
+}
+
+/// Notes one required tool. `minimum` is the oldest version that will do, or empty for any.
+priv fn tool(mut report: Report, name: str, move answer: Result<str, Failure>, minimum: str, blocks: str) {
+    match move answer {
+        .Ok(version) => {
+            if minimum == "" || config.is_at_least(version, minimum) {
+                return report.probes.push(probe(name, "ok", version, ""))
+            }
+            report.probes.push(probe(name, "old", "${version}, but the project needs ${minimum}", blocks))
+            report.diagnostics.push(diagnostic("${name}_old", "${name} ${version} is older than ${minimum}", "install ${name} ${minimum} or later"))
+        },
+        .Err(f) => {
+            for d in f.diagnostics {
+                let status = if d.code.starts_with("no_") { "missing" } else { "broken" }
+                report.probes.push(probe(name, status, d.message, blocks))
+                report.diagnostics.push(d.clone())
+            }
+        },
+    }
+}
+
+priv fn first_line(program: str, args: [str], cwd: str) -> str needs { std.sys.Process } fails { Failure } {
+    let o = capture(program, args, cwd, 30)?
+    if !succeeded(o) {
+        fail failure(EXIT_TOOLCHAIN, "${program}_broken", "`${program}` did not answer: ${both(o)}", install_hint(program))
+    }
+    let lines = both(o).lines()
+    if lines.len() == 0u64 { "" } else { lines[0].clone() }
+}
+
+/// Writes and removes a file, which is the only sure test.
+priv fn writable(p: Project, mut report: Report) needs { std.sys.Fs } {
+    let file = p.at(".bloodot/doctor.tmp")
+    let ok = try {
+        std.sys.Fs.make_dir_all(p.at(".bloodot"))?
+        std.sys.write_text(file, "")?
+        std.sys.Fs.remove(file)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok { return report.probes.push(probe("project", "ok", p.root, "")) }
+    report.probes.push(probe("project", "broken", "cannot write to `${p.root}`", "`sync`, `check`, `build` and `run`"))
+    report.diagnostics.push(diagnostic("not_writable", "cannot write to `${p.root}`", "give yourself write permission on that folder"))
+}

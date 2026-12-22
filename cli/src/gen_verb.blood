@@ -1,0 +1,79 @@
+/// `bloodot gen`, and the glue step of `sync`.
+namespace bloodot_cli
+
+/// Longest a `blood` run may take. A first build compiles the runtime's C code too.
+pub const BLOOD_SECONDS: u64 = 600
+
+/// Writes the glue package `out` for the package `game`, both seen from `root`. A `bridge_hash`
+/// puts the dev bridge in it, reporting that build hash.
+pub fn generate(
+    root: str, game: str, out: str, bridge_hash: Option<str>, check: bool, mut report: Report,
+) -> u8 needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let glue = std.path.normalize(out)
+    let dir = if root == "" { glue.clone() } else { "${root}/${glue}" }
+    let package = gen.package_name(glue)
+    let bridge: Option<gen.Bridge> = match bridge_hash {
+        .None => .None,
+        .Some(hash) => try { .Some(gen.Bridge.new(hash)?) } catch {
+            e => fail failure(EXIT_USAGE, e.code(), e.message(), ""),
+        },
+    }
+    if !check { ensure_loadable(dir, package)? }
+    let names = definition_names(root, game)?
+    let classes = try { gen.discover(game, names)? } catch {
+        e => fail failure(EXIT_FAILED, e.code(), e.message(), ""),
+    }
+    for c in classes { report.classes.push(c.path.clone()) }
+
+    let files = [
+        ("package.blood", gen.manifest(package, game, bridge is .Some)),
+        ("src/glue.blood", gen.render(package, classes, bridge)),
+    ]
+    for f in files {
+        let current = std.sys.Fs.read_text("${dir}/${f.0}") ?? ""
+        if current == f.1 { continue }
+        if !check {
+            try { std.sys.write_text("${dir}/${f.0}", f.1)? } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
+        }
+        report.changed.push("${glue}/${f.0}")
+    }
+    if check && report.changed.len() > 0 {
+        fail failure(EXIT_FAILED, "stale_glue", "`${glue}` is out of date", "run the same `bloodot gen` without --check")
+    }
+    EXIT_OK
+}
+
+/// Blood refuses a whole workspace when a member folder is missing, and `blood map` needs the
+/// workspace. On a clean checkout this writes an empty glue package for it to load.
+priv fn ensure_loadable(dir: str, package: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.make_dir_all("${dir}/src")?
+        if !std.sys.Fs.exists("${dir}/package.blood")? {
+            std.sys.write_text("${dir}/package.blood", "Package { name: \"${package}\" }\n")?
+        }
+        if !std.sys.Fs.exists("${dir}/src/glue.blood")? {
+            std.sys.write_text("${dir}/src/glue.blood", "namespace ${package}\n")?
+        }
+    } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
+}
+
+/// Every definition name in `package`, from `blood --json map`.
+priv fn definition_names(root: str, package: str) -> Vec<str> needs { std.sys.Process } fails { Failure } {
+    let o = capture("blood", ["--json", "map", "${package}.*", "--sig", "--all"], root, BLOOD_SECONDS)?
+    if !succeeded(o) { fail Failure { exit: EXIT_FAILED, diagnostics: blood_problems(o, root) } }
+    try { names_of(o.stdout)? } catch {
+        _ => fail failure(EXIT_TOOLCHAIN, "blood_map_format", "`blood map` printed JSON this bloodot does not understand", "use the Blood version in `bloodot.lock`"),
+    }
+}
+
+/// The part of `blood --json map --sig` this reads.
+@derive(std.Json)
+priv struct MapDoc { sigs: Vec<MapSig> }
+
+@derive(std.Json)
+priv struct MapSig { name: str }
+
+pub fn names_of(json: str) -> Vec<str> fails { std.json.Bad } {
+    let doc: MapDoc = std.json.decode(json)?
+    [s.name.clone() for s in doc.sigs]
+}

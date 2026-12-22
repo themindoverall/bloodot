@@ -1,0 +1,67 @@
+/// The parts of `extension_api.json` the generator reads. Unknown keys are skipped, and a key
+/// that is only sometimes present has a default.
+namespace bloodot_bindgen.api
+
+@derive(std.Json)
+pub struct Api {
+    pub header: Header
+    pub global_enums: Vec<Enum>
+    pub utility_functions: Vec<Named>
+    pub builtin_classes: Vec<Builtin>
+    pub classes: Vec<Class>
+    pub singletons: Vec<Singleton>
+}
+
+@derive(std.Json)
+pub struct Header { pub version_full_name: str, pub precision: str }
+
+@derive(std.Json)
+pub struct Named { pub name: str }
+
+@derive(std.Json)
+pub struct Builtin { pub name: str, pub enums: Vec<Enum> = [] }
+
+@derive(std.Json)
+pub struct Class {
+    pub name: str
+    pub inherits: str = ""
+    pub is_refcounted: bool
+    pub is_instantiable: bool
+    pub brief_description: str = ""
+    pub enums: Vec<Enum> = []
+    pub constants: Vec<Value> = []
+    pub methods: Vec<Method> = []
+    pub signals: Vec<Named> = []
+}
+
+@derive(std.Json)
+pub struct Enum { pub name: str, pub is_bitfield: bool = false, pub values: Vec<Value> }
+
+@derive(std.Json)
+pub struct Value { pub name: str, pub value: i64, pub description: str = "" }
+
+@derive(std.Json)
+pub struct Method {
+    pub name: str
+    pub is_vararg: bool
+    pub is_static: bool
+    pub is_virtual: bool
+    pub hash: u64 = 0u64
+    pub return_value: TypeRef = TypeRef { ty: "void", meta: "" }
+    pub arguments: Vec<Arg> = []
+    pub description: str = ""
+}
+
+@derive(std.Json)
+pub struct TypeRef { @std.Json(rename: "type") pub ty: str, pub meta: str = "" }
+
+@derive(std.Json)
+pub struct Arg {
+    pub name: str
+    @std.Json(rename: "type") pub ty: str
+    pub meta: str = ""
+    pub default_value: str = ""
+}
+
+@derive(std.Json)
+pub struct Singleton { pub name: str, @std.Json(rename: "type") pub ty: str }

@@ -1,0 +1,76 @@
+namespace bloodot_bindgen
+
+/// Generate the `gd` package from Godot's API description.
+@derive(cli.Command)
+pub struct Args {
+    /// `extension_api.json`, from `godot --headless --dump-extension-api-with-docs`.
+    @cli.Command(positional: true)
+    api: str
+    /// The package folder to write. Its `src` folder is replaced.
+    @cli.Command(short: "o")
+    out: str
+    /// The hand-written half of the package.
+    runtime: str = "bindgen/runtime"
+    /// Leave the documentation out.
+    no_docs: bool
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        cli.run<Args>() { args => run(args) }
+    }
+}
+
+priv fn run(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try { generate(args)? } catch {
+        std.sys.IoError { .. } => refuse("cannot read `${args.api}` or `${args.runtime}`, or write `${args.out}`"),
+        std.json.Bad { at, .. } => refuse("`${args.api}` is not an API description this version reads (byte ${at})"),
+        std.Malformed { .. } => refuse("an input file is not UTF-8"),
+    }
+}
+
+priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("error: ${why}")
+    1u8
+}
+
+priv fn generate(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let api: bloodot_bindgen.api.Api = std.json.decode_bytes(std.sys.Fs.read(args.api)?)?
+    let (files, coverage) = render.render(api, !args.no_docs)
+
+    let src = "${args.out}/src"
+    if std.sys.Fs.exists(src)? { std.sys.Fs.remove_tree(src)? }
+    std.sys.Fs.make_dir_all("${src}/classes")?
+    write("${args.out}/package.blood", render.manifest())?
+    for name in ["engine", "math"] {
+        write("${src}/${name}.blood", std.sys.Fs.read_text("${args.runtime}/${name}.blood")?)?
+    }
+    let bytes = 0u64
+    for f in files {
+        write("${args.out}/${f.path}", f.text)?
+        bytes = bytes + f.text.len()
+    }
+    write("${args.out}/coverage.json", std.json.encode(coverage))?
+    say(summary(coverage, files.len(), bytes))
+    0u8
+}
+
+/// Unlike `Fs.write`, does not flush each of a thousand files to disk.
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+priv fn summary(c: render.Coverage, files: u64, bytes: u64) -> str {
+    let text = "${c.godot}: ${files} files, ${bytes / 1024u64} KiB\n"
+    text.push("classes: ${c.classes}\n")
+    text.push("methods: ${c.generated} of ${c.methods} generated, ${c.missing_total} missing, ${c.managed_by_ref} replaced by gd.Ref\n")
+    text.push("enums: ${c.enums}, constants: ${c.constants}, singletons: ${c.singletons}\n")
+    text.push("not generated: ${c.virtual_methods} virtual methods, ${c.signals} signals, ${c.utility_functions} utility functions\n")
+    text.push("missing by type (methods it affects / methods it alone blocks):\n")
+    for k in c.missing_by_type { text.push("  ${k.kind}: ${k.methods} / ${k.only_reason}\n") }
+    text
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => () }
+}

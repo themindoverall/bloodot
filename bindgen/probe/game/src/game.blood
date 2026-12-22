@@ -1,0 +1,161 @@
+/// Calls generated methods and checks each answer. `verify.gd` then looks at the same nodes from
+/// GDScript, so a wrong encoding cannot pass by being wrong both ways.
+namespace gd_game
+
+priv struct Checks { failed: Vec<str>, count: u64 }
+
+priv fn Checks.expect(mut c: Checks, ok: bool, what: str) {
+    c.count = c.count + 1u64
+    if !ok { c.failed.push(what.clone()) }
+}
+
+pub fn run(node: gd.Node2D) -> str needs { gd.Godot } {
+    let c = Checks { failed: [], count: 0u64 }
+    values(node, mut c)
+    tree(node, mut c)
+    references(node, mut c)
+    singletons(mut c)
+    if c.failed.len() == 0u64 { "ok ${c.count}" } else { "FAILED: ${std.text.join(c.failed, "; ")}" }
+}
+
+priv fn values(node: gd.Node2D, mut c: Checks) needs { gd.Godot } {
+    let item = node.as_canvas_item()
+    node.set_rotation(0.5)
+    c.expect(std.f64.abs(node.get_rotation() - 0.5) < 0.0001, "float")
+    item.set_z_index(-7)
+    c.expect(item.get_z_index() == -7, "negative int")
+    item.set_visible(false)
+    c.expect(!item.is_visible(), "bool")
+    let at = bloodot.Vector2.new(12.5f32, -3.25f32)
+    node.set_position(at)
+    c.expect(node.get_position() == at, "Vector2")
+    let tint = bloodot.Color.rgba(0.25f32, 0.5f32, 0.75f32, 1.0f32)
+    item.set_modulate(tint)
+    c.expect(item.get_modulate() == tint, "Color")
+    node.as_node().set_process_mode(.Always)
+    c.expect(node.as_node().get_process_mode() == .Always, "enum")
+    // Each row differs, so swapped rows or columns would show.
+    let turned = gd.Transform2D {
+        x: bloodot.Vector2.new(0.0f32, 2.0f32), y: bloodot.Vector2.new(-3.0f32, 0.0f32), origin: at,
+    }
+    node.set_transform(turned)
+    c.expect(std.f64.abs(node.get_scale().y.to_f64() - 3.0) < 0.0001, "Transform2D")
+}
+
+priv fn tree(node: gd.Node2D, mut c: Checks) needs { gd.Godot } {
+    let parent = node.as_node()
+    parent.set_name("Probe")
+    c.expect(parent.get_name() == "Probe", "StringName")
+    c.expect(parent.get_path() == "/root/Probe", "NodePath result")
+    parent.add_to_group("héroes", false)
+    c.expect(parent.is_in_group("héroes") && !parent.is_in_group("villains"), "StringName argument")
+
+    let label = gd.Label.new().add_to(parent)
+    label.as_node().set_name("Title")
+    label.set_text("héllo, a string too long to be stored inline")
+    c.expect(label.get_text() == "héllo, a string too long to be stored inline", "String")
+    let grow = gd.Control.SizeFlags.EXPAND.or(gd.Control.SizeFlags.SHRINK_END)
+    label.as_control().set_h_size_flags(grow)
+    c.expect(label.as_control().get_h_size_flags().has(gd.Control.SizeFlags.EXPAND), "flags")
+    c.expect(parent.get_child_count(false) == 1, "int result")
+
+    let found = parent.get_node_or_null("Title")
+    c.expect(found == .Some(label.as_node()), "NodePath argument, object result")
+    c.expect(parent.get_node_or_null("Nobody") == .None, "null object result")
+    if found is .Some(n) {
+        let as_label: Option<gd.Label> = gd.cast(n)
+        c.expect(as_label == .Some(label), "checked cast that holds")
+        let as_node2d: Option<gd.Node2D> = gd.cast(n)
+        c.expect(as_node2d == .None, "checked cast that does not hold")
+    }
+
+    let spatial = gd.Node3D.new().add_to(parent)
+    spatial.as_node().set_name("Spatial")
+    let place = gd.Transform3D {
+        basis: gd.Basis {
+            row0: bloodot.Vector3.new(1.0f32, 2.0f32, 3.0f32),
+            row1: bloodot.Vector3.new(0.0f32, 4.0f32, 5.0f32),
+            row2: bloodot.Vector3.new(0.0f32, 0.0f32, 6.0f32),
+        },
+        origin: bloodot.Vector3.new(7.0f32, 8.0f32, 9.0f32),
+    }
+    spatial.set_transform(place)
+    c.expect(spatial.get_transform() == place, "Transform3D")
+    gd.Node.new().free()
+}
+
+priv fn references(node: gd.Node2D, mut c: Checks) needs { gd.Godot } {
+    let .Some(image) = gd.Image.create_empty(4, 2, false, .Rgba8) else { return c.expect(false, "static method") }
+    c.expect(image.get().get_size() == bloodot.Vector2i { x: 4i32, y: 2i32 }, "Vector2i")
+    image.get().set_pixel(3, 1, bloodot.Color.rgb(1.0f32, 0.0f32, 0.0f32))
+    c.expect(image.get().get_pixel(3, 1).r == 1.0f32, "mixed argument sizes")
+    let counted = image.get().as_ref_counted()
+    c.expect(counted.get_reference_count() == 1, "a new Ref holds one reference")
+    let second = image.share()
+    c.expect(counted.get_reference_count() == 2, "share adds one")
+    second.release()
+    c.expect(counted.get_reference_count() == 1, "release drops one")
+
+    let sprite = gd.Sprite2D.new().add_to(node.as_node())
+    sprite.as_node().set_name("Sprite")
+    match move gd.ImageTexture.create_from_image(.Some(image.get())) {
+        .Some(texture) => {
+            sprite.set_texture(.Some(texture.get().as_texture2d()))
+            texture.release()
+        },
+        .None => c.expect(false, "object argument"),
+    }
+    match move sprite.get_texture() {
+        .Some(texture) => {
+            c.expect(texture.get().get_width() == 4, "RefCounted result")
+            c.expect(texture.get().as_ref_counted().get_reference_count() == 2, "a RefCounted result holds a reference")
+            texture.release()
+        },
+        .None => c.expect(false, "RefCounted result"),
+    }
+    image.release()
+
+    let made = gd.RandomNumberGenerator.new()
+    made.get().set_seed(18446744073709551615u64)
+    c.expect(made.get().get_seed() == 18446744073709551615u64, "uint64")
+    made.release()
+}
+
+priv fn singletons(mut c: Checks) needs { gd.Godot } {
+    let engine = gd.Engine.singleton()
+    engine.set_physics_ticks_per_second(75)
+    c.expect(engine.get_physics_ticks_per_second() == 75, "singleton")
+    c.expect(gd.Geometry2D.singleton().is_point_in_circle(bloodot.Vector2.zero(), bloodot.Vector2.new(3.0f32, 4.0f32), 5.5), "singleton with arguments")
+}
+
+/// Uses a handle after its node is gone. Must trap, not crash.
+pub fn use_after_free(node: gd.Node2D) needs { gd.Godot } {
+    let child = gd.Node.new()
+    let handle = child.get()
+    child.free()
+    node.as_node().set_name("${node.as_node().get_name()}!")
+    handle.set_name("ghost")
+    node.as_node().set_name("unreachable")
+}
+
+/// A call without text arguments, made after another node's call with one was refused.
+pub fn after_a_trap(node: gd.Node2D) -> str needs { gd.Godot } {
+    node.rotate(0.5)
+    "still works"
+}
+
+/// Nanoseconds per `set_position`, `get_position` and `set_name`.
+pub fn timing(node: gd.Node2D) -> str needs { gd.Godot } {
+    let clock = gd.Time.singleton()
+    let n = 1000000i64
+    let t0 = clock.get_ticks_usec()
+    for i in 0..n { node.set_position(bloodot.Vector2.new(i.to_f32(), 1.0f32)) }
+    let t1 = clock.get_ticks_usec()
+    let sum = 0.0f32
+    for i in 0..n { sum = sum + node.get_position().y }
+    let t2 = clock.get_ticks_usec()
+    for i in 0..n { node.as_node().set_editor_description("description") }
+    let t3 = clock.get_ticks_usec()
+    assert sum > 0.0f32
+    "set_position ${(t1 - t0) / 1000} ns, get_position ${(t2 - t1) / 1000} ns, String setter ${(t3 - t2) / 1000} ns"
+}

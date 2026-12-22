@@ -1,0 +1,43 @@
+namespace bloodot_cli.godot
+
+priv fn set(text: str, section: str, key: str, value: str) -> str {
+    apply(text, [Setting { section: section.clone(), key: key.clone(), value: value.clone() }])
+}
+
+test "a changed value replaces only its own bytes" {
+    let before = "; mine\nconfig_version=5\n\n[application]\n\nconfig/name=\"Old\"\n  odd/spacing = 3\n\n[input]\nx=1\n"
+    assert set(before, "application", "config/name", "\"New\"") == before.replace("\"Old\"", "\"New\"")
+    assert set(before, "input", "x", "1") == before
+}
+
+test "a new key joins its section and a new section goes last" {
+    assert set("[a]\n\nx=1\n\n[b]\n\ny=2\n", "a", "z", "3") == "[a]\n\nx=1\nz=3\n\n[b]\n\ny=2\n"
+    assert set("[a]\n\nx=1\n", "c", "z", "3") == "[a]\n\nx=1\n\n[c]\n\nz=3\n"
+    assert set("[a]\n", "a", "z", "3") == "[a]\n\nz=3\n"
+    assert set("[a]\nx=1", "a", "z", "3") == "[a]\nx=1\nz=3\n"
+}
+
+test "text inside a value is not a section or a key" {
+    let before = "[input]\n\njump={\n\"events\": [Object(\"]\n[application]\nconfig/name=no\")\n]\n}\n\n[application]\n\nconfig/name=\"Old\"\n"
+    assert set(before, "application", "config/name", "\"New\"") == before.replace("\"Old\"", "\"New\"")
+}
+
+test "windows line ends stay" {
+    let before = "[application]\r\n\r\nconfig/name=\"Old\"\r\nb=2\r\n"
+    assert set(before, "application", "config/name", "\"New\"") == before.replace("\"Old\"", "\"New\"")
+    assert set(before, "application", "c", "3") == "${before}c=3\r\n"
+}
+
+test "applying the project's settings twice is the same as once" {
+    let c = bloodot_cli.config.parse("[project]\nname = \"A\"\n[display]\nwidth = 640\n")?
+    let once = apply(bloodot_cli.scaffold.PROJECT_GODOT, settings(c))
+    assert once.contains("window/size/viewport_width=640\n") && once.contains("config/name=\"A\"\n")
+    assert apply(once, settings(c)) == once
+}
+
+test "the extension list keeps other extensions" {
+    assert with_extension_listed("") == "res://_gen/game.gdextension\n"
+    let two = with_extension_listed("res://addons/x.gdextension")
+    assert two == "res://addons/x.gdextension\nres://_gen/game.gdextension\n"
+    assert with_extension_listed(two) == two
+}

@@ -1,6 +1,6 @@
 Workspace {
     members: [
-        "bloodot", "cli", "demo_ext", "demo_glue", "bridge",
+        "bloodot", "cli", "demo_ext", "demo_glue", "bridge", "bindgen",
         "testbed/fixtures", "testbed/fixtures_glue", "testbed/fixtures_dev_glue",
         "testbed/bridge_check",
     ]

@@ -1,0 +1,11 @@
+namespace bloodot
+
+/// Untyped engine calls for the generated `gd` package (`csrc/bloodot_ptrcall.h` documents the
+/// spec strings). A wrong spec or argument list corrupts memory, so only glue provides this, and
+/// only `gd.LiveGodot` calls it.
+pub extern service Ptrcall {
+    fn text(id: u32, spec: [u8], index: u32, s: [u8]) -> u8 = "bloodot_ptrcall_text"
+    fn call(id: u32, spec: [u8], obj_id: u64, obj_ptr: u64, args: [u64], mut ret: [u64]) -> u8 = "bloodot_ptrcall"
+    fn take_text(mut buf: [u8]) = "bloodot_ptrcall_take_text"
+    fn object_id(obj_ptr: u64) -> u64 = "bloodot_ptrcall_object_id"
+}

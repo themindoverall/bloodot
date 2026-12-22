@@ -1,0 +1,58 @@
+namespace bloodot_cli.config
+
+priv fn refusal(text: str) -> str {
+    try {
+        let _ = parse(text)?
+        "accepted"
+    } catch { e => "${e.code}: ${e.message}" }
+}
+
+test "a manifest needs only a name" {
+    let c = parse("[project]\nname = \"My game\"\n")?
+    assert c == Config { name: "My game", main_scene: "scenes/main.tscn", godot: "4.8", width: 1152, height: 648 }
+}
+
+test "an unknown key names the keys that would do" {
+    let e = try {
+        let _ = parse("[project]\nname = \"a\"\nmain_scen = \"x\"\n")?
+        "accepted"
+    } catch { e => "${e.message}; ${e.fix}" }
+    assert e == "`main_scen` in `[project]` is not a key this bloodot knows; remove it, or use one of: name, main_scene"
+    assert refusal("[project]\nname = \"a\"\n[render]\n") == "unknown_key: `render` at the top level is not a key this bloodot knows"
+}
+
+test "broken TOML is refused at its place" {
+    try {
+        let _ = parse("[project]\nname = \n")?
+        assert false
+    } catch { e => {
+        assert e.code == "bad_toml" && e.line == Option.Some(2u64)
+    } }
+}
+
+test "values of the wrong kind are refused" {
+    assert refusal("project = 3\n").starts_with("bad_config: `project` must be a table")
+    assert refusal("[project]\nname = 3\n") == "bad_config: `project.name` must be a string"
+    assert refusal("[project]\n") == "missing_key: `project.name` is missing"
+    assert refusal("[project]\nname = 'a\"b'\n").starts_with("bad_config: `project.name`")
+    assert refusal("[project]\nname = \"a\"\n[display]\nwidth = \"wide\"\n") == "bad_config: `display.width` must be a whole number"
+    assert refusal("[project]\nname = \"a\"\n[display]\nwidth = 0\n").starts_with("bad_config: `display.width`")
+    assert refusal("[project]\nname = \"a\"\n[toolchain]\ngodot = \"new\"\n").starts_with("bad_config: `toolchain.godot`")
+    assert refusal("[project]\nname = \"a\"\nmain_scene = \"../x.tscn\"\n").starts_with("bad_config: `project.main_scene`")
+}
+
+test "versions compare by number" {
+    assert is_at_least("4.10.stable", "4.8") && is_at_least("5.0", "4.8") && is_at_least("4.8.1", "4.8")
+    assert !is_at_least("4.7.stable", "4.8") && !is_at_least("nonsense", "4.8")
+}
+
+test "a lock survives a round trip and reports what differs" {
+    let l = Lock { blood: "0.0.19", godot: "4.8.stable", runtime: "blake3:aa" }
+    assert parse_lock(l.render())? == l
+    assert l.drift(l).len() == 0
+    assert l.drift(Lock { blood: "0.0.20", godot: "4.8.stable", runtime: "blake3:aa" }) == ["blood is 0.0.20, locked at 0.0.19"]
+    // A machine without Godot does not disagree about Godot.
+    assert l.drift(Lock { blood: "0.0.19", godot: "", runtime: "blake3:aa" }).len() == 0
+    let partial = Lock { blood: "0.0.19", godot: "", runtime: "blake3:aa" }
+    assert parse_lock(partial.render())? == partial
+}

@@ -103,7 +103,7 @@ void bloodot_instance_set_state_box(uint64_t inst_ptr, uint64_t state_box);
 
 /*
  * Host seam, for a package that watches or inspects a running library, as the dev bridge does.
- * Nothing in this package calls it. Objects and variants are Godot's own pointers.
+ * Objects and variants are Godot's own pointers.
  */
 typedef struct {
     void (*trapped)(void *object, const char *class_name, const char *call, uint32_t slot, int32_t code, const char *message);
@@ -112,6 +112,7 @@ typedef struct {
 } BloodotObserver;
 
 void bloodot_observe(const BloodotObserver *observer);
+/* One of Godot's interface functions; NULL before bootstrap. */
 void *bloodot_proc_address(const char *name);
 void *bloodot_library(void);
 /* Dispatches a slot that belongs to no instance. Returns 0 if it trapped. */

@@ -1,9 +1,68 @@
 namespace bloodot_cli
 
+pub const VERSION: str = "0.1.0"
+
 /// Bloodot: build Godot games in Blood.
 @derive(cli.Command)
+@cli.Command(name: "bloodot", version: "0.1.0")
 pub enum Args {
-    /// Write the glue package that connects a game package to Godot.
+    /// Create a project in a new folder.
+    New {
+        /// The folder to create. Its name becomes the project's name.
+        @cli.Command(positional: true)
+        path: str,
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Write the generated files: glue, runtime library, extension file, project settings.
+    Sync {
+        /// Move bloodot.lock to the versions on this machine.
+        upgrade: bool,
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Sync, then check the project with Blood and with Bloodot's own rules.
+    Check {
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Sync, then build the library that Godot loads.
+    Build {
+        /// Optimize.
+        release: bool,
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Build, then run the game in Godot.
+    Run {
+        /// The scene to start, instead of the main one.
+        scene: Option<str>,
+        /// Run without a window.
+        headless: bool,
+        /// Optimize.
+        release: bool,
+        /// Stop Godot after this many seconds, with exit code 4.
+        timeout: Option<u64>,
+        /// Print one JSON object once Godot has ended.
+        json: bool,
+        /// Passed to Godot; write them after `--`.
+        @cli.Command(positional: true)
+        godot_args: Vec<str>,
+    },
+    /// Look for the tools bloodot needs, and say what a missing one blocks.
+    Doctor {
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Print a short guide.
+    Guide {
+        /// The topic; leave it out for the list.
+        @cli.Command(positional: true)
+        topic: Option<str>,
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Write the glue package that connects a game package to Godot. `sync` does this for a project.
     Gen {
         /// The game package.
         @cli.Command(positional: true)
@@ -22,144 +81,123 @@ pub enum Args {
     },
 }
 
-/// Exit codes shared by every verb (ADR-008).
-pub const EXIT_OK: u8 = 0u8
-pub const EXIT_FAILED: u8 = 1u8
-pub const EXIT_USAGE: u8 = 2u8
-pub const EXIT_TOOLCHAIN: u8 = 3u8
-
-@derive(std.Json)
-pub struct Diagnostic { pub code: str, pub message: str }
-
-@derive(std.Json)
-pub struct GenReport {
-    pub ok: bool
-    pub classes: Vec<str>
-    /// Files written, or with `--check` the files that are out of date.
-    pub changed: Vec<str>
-    pub diagnostics: Vec<Diagnostic>
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        cli.run<Args>() { args =>
-            match args {
-                .Gen { game, out, bridge, build_hash, check, json } => {
-                    if build_hash is .Some && !bridge {
-                        std.sys.Stdio.eprintln("error[usage]: --build-hash needs --bridge")
-                        return EXIT_USAGE
-                    }
-                    let hash: Option<str> = if bridge { .Some(build_hash ?? "dev") } else { .None }
-                    gen_verb(game, out, hash, check, json)
-                },
-            }
+        let args: Args = try { cli.try_parse_env_as<Args>("bloodot", VERSION)? } catch {
+            u => return refuse_usage(move u, wants_json(std.os.args())),
         }
+        dispatch(args)
     }
 }
 
-priv struct Failure { exit: u8, code: str, message: str }
+/// Whether the user asked for JSON, on a command line that may not parse.
+pub fn wants_json(args: [str]) -> bool {
+    for a in args {
+        if a == "--" { return false }
+        if a == "--json" { return true }
+    }
+    false
+}
 
-priv fn gen_verb(game: str, out: str, bridge_hash: Option<str>, check: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let report = GenReport { ok: true, classes: [], changed: [], diagnostics: [] }
-    let exit = try { generate(game, out, bridge_hash, check, mut report)? } catch {
-        Failure { exit, code, message } => {
-            report.ok = false
-            report.diagnostics.push(Diagnostic { code, message })
+/// `--help` and `--version` come this way too, with code 0.
+pub fn refuse_usage(move u: cli.Usage, json: bool) -> u8 needs { std.sys.Stdio } {
+    if !json { return cli.report(move u) }
+    let code = u.code
+    let report = Report { verb: "", ok: code == 0u8 }
+    if code == 0u8 { report.output = u.message.clone() } else {
+        report.diagnostics.push(diagnostic("usage", u.message.trim(), u.usage.trim()))
+    }
+    report.print(true, false, "")
+    code
+}
+
+pub fn dispatch(args: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match args {
+        .New { path, json } => {
+            let report = Report { verb: "new" }
+            let exit = report.finish(try new_project(path, mut report))
+            report.print(json, false, "ok: next, `cd ${path}` and `bloodot run`")
+            exit
+        },
+        .Sync { upgrade, json } => {
+            let report = Report { verb: "sync" }
+            let exit = report.finish(try sync_in(".", upgrade, mut report))
+            report.print(json, false, "ok: ${report.classes.len()} classes, ${report.changed.len()} files changed")
+            exit
+        },
+        .Check { json } => {
+            let report = Report { verb: "check" }
+            let exit = report.finish(try check_in(".", mut report))
+            report.print(json, false, "ok: ${report.classes.len()} classes")
+            exit
+        },
+        .Build { release, json } => {
+            let report = Report { verb: "build" }
+            let exit = report.finish(try build_in(".", release, mut report))
+            report.print(json, false, "ok: ${report.artifact ?? ""}")
+            exit
+        },
+        .Run { scene, headless, release, timeout, json, godot_args } => {
+            let report = Report { verb: "run" }
+            let options = RunOptions {
+                scene: scene.clone() ?? "", headless, release, timeout: timeout ?? 0u64, godot_args: godot_args.clone(),
+            }
+            let exit = report.finish(try run_in(".", options, !json, mut report))
+            report.print(json, true, "")
+            exit
+        },
+        .Doctor { json } => {
+            let report = Report { verb: "doctor" }
+            let project: Result<Project, Failure> = try open_project(".")
+            // A folder without a project is fine here; a broken manifest is not.
+            let exit = match move project {
+                .Ok(p) => doctor(.Some(move p), mut report),
+                .Err(f) => {
+                    let exit = doctor(.None, mut report)
+                    if f.diagnostics[0].code == "no_project" { exit } else {
+                        for d in f.diagnostics { report.diagnostics.push(d.clone()) }
+                        if exit == EXIT_OK { f.exit } else { exit }
+                    }
+                },
+            }
+            report.ok = exit == EXIT_OK
+            report.print(json, false, "ok: ready")
+            exit
+        },
+        .Guide { topic, json } => {
+            let report = Report { verb: "guide" }
+            let exit = report.finish(try guide_verb(topic ?? "", mut report))
+            report.print(json, false, "")
+            exit
+        },
+        .Gen { game, out, bridge, build_hash, check, json } => {
+            let report = Report { verb: if check { "gen --check" } else { "gen" } }
+            let exit = report.finish(try gen_verb(game, out, bridge, build_hash, check, mut report))
+            report.print(json, false, "ok: ${report.classes.len()} classes")
             exit
         },
     }
-    if json {
-        say("${std.json.encode(report)}\n")
-    } else {
-        for d in report.diagnostics { std.sys.Stdio.eprintln("error[${d.code}]: ${d.message}") }
-        let verb = if check { "stale" } else { "wrote" }
-        for f in report.changed { say("${verb} ${f}\n") }
-        if report.ok { say("ok: ${report.classes.len()} classes\n") }
-    }
-    exit
 }
 
-priv fn generate(
-    game: str, out: str, bridge_hash: Option<str>, check: bool, mut report: GenReport,
+priv fn gen_verb(
+    game: str, out: str, bridge: bool, build_hash: Option<str>, check: bool, mut report: Report,
 ) -> u8 needs { std.sys.Fs, std.sys.Process } fails { Failure } {
-    let glue = std.path.normalize(out)
-    let package = gen.package_name(glue)
-    let bridge: Option<gen.Bridge> = match bridge_hash {
-        .None => .None,
-        .Some(hash) => try { .Some(gen.Bridge.new(hash)?) } catch {
-            e => fail Failure { exit: EXIT_USAGE, code: e.code(), message: e.message() },
-        },
+    if build_hash is .Some && !bridge {
+        fail failure(EXIT_USAGE, "usage", "--build-hash needs --bridge", "add --bridge, or leave out --build-hash")
     }
-    if !check { ensure_loadable(glue, package)? }
-    let names = definition_names(game)?
-    let classes = try { gen.discover(game, names)? } catch {
-        e => fail Failure { exit: EXIT_FAILED, code: e.code(), message: e.message() },
-    }
-    for c in classes { report.classes.push(c.path.clone()) }
+    let hash: Option<str> = if bridge { .Some(build_hash.clone() ?? "dev") } else { .None }
+    generate("", game, out, hash, check, mut report)?
+}
 
-    let files = [
-        ("${glue}/package.blood", gen.manifest(package, game, bridge is .Some)),
-        ("${glue}/src/glue.blood", gen.render(package, classes, bridge)),
-    ]
-    try {
-        for f in files {
-            let current = std.sys.Fs.read_text(f.0) ?? ""
-            if current == f.1 { continue }
-            if !check { std.sys.write_text(f.0, f.1)? }
-            report.changed.push(f.0.clone())
-        }
-    } catch {
-        std.sys.IoError { .. } => fail Failure { exit: EXIT_FAILED, code: "io_error", message: "cannot write `${glue}`" },
+priv fn guide_verb(topic: str, mut report: Report) -> u8 fails { Failure } {
+    if topic == "" {
+        report.output = "bloodot ${VERSION}\n\n${guide.index()}"
+        return EXIT_OK
     }
-    if check && report.changed.len() > 0 {
-        fail Failure { exit: EXIT_FAILED, code: "stale_glue", message: "`${glue}` is out of date: run the same `bloodot gen` without --check" }
+    let .Some(text) = guide.text(topic) else {
+        let names = [t.name.clone() for t in guide.topics()]
+        fail failure(EXIT_USAGE, "no_topic", "there is no guide topic `${topic}`", "use one of: ${std.text.join(names, ", ")}")
     }
+    report.output = text
     EXIT_OK
-}
-
-/// Blood refuses a whole workspace when a member folder is missing, and `blood map` needs the
-/// workspace. On a clean checkout this writes an empty glue package for it to load.
-priv fn ensure_loadable(glue: str, package: str) needs { std.sys.Fs } fails { Failure } {
-    try {
-        std.sys.Fs.make_dir_all("${glue}/src")?
-        if !std.sys.Fs.exists("${glue}/package.blood")? {
-            std.sys.write_text("${glue}/package.blood", "Package { name: \"${package}\" }\n")?
-        }
-        if !std.sys.Fs.exists("${glue}/src/glue.blood")? {
-            std.sys.write_text("${glue}/src/glue.blood", "namespace ${package}\n")?
-        }
-    } catch {
-        std.sys.IoError { .. } => fail Failure { exit: EXIT_FAILED, code: "io_error", message: "cannot write `${glue}`" },
-    }
-}
-
-/// Every definition name in `package`, from `blood --json map`.
-priv fn definition_names(package: str) -> Vec<str> needs { std.sys.Process } fails { Failure } {
-    let cmd = std.sys.command("blood")
-    cmd.args = ["--json", "map", "${package}.*", "--sig", "--all"]
-    let output = try { std.sys.Process.run(cmd)? } catch {
-        std.sys.IoError { .. } =>
-            fail Failure { exit: EXIT_TOOLCHAIN, code: "no_blood", message: "cannot run `blood`: is it on PATH?" },
-        std.sys.Nonzero { output } =>
-            fail Failure { exit: EXIT_FAILED, code: "blood_map", message: "`blood map ${package}` failed: ${output.stdout}${output.stderr}" },
-    }
-    try { names_of(output.stdout)? } catch {
-        _ => fail Failure { exit: EXIT_TOOLCHAIN, code: "blood_map_format", message: "`blood map` printed JSON this bloodot does not understand" },
-    }
-}
-
-/// The part of `blood --json map --sig` this reads.
-@derive(std.Json)
-priv struct MapDoc { sigs: Vec<MapSig> }
-
-@derive(std.Json)
-priv struct MapSig { name: str }
-
-pub fn names_of(json: str) -> Vec<str> fails { std.json.Bad } {
-    let doc: MapDoc = std.json.decode(json)?
-    [s.name.clone() for s in doc.sigs]
-}
-
-priv fn say(text: str) needs { std.sys.Stdio } {
-    try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => () }
 }

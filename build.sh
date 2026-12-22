@@ -36,7 +36,7 @@ for token in BLOODOT_BRIDGE BloodotBridge bloodot_bridge session.hello state.sna
     if grep -qaF "$token" .bloodot/release_game/bin/libfixtures.so; then echo "release glue contains $token"; exit 1; fi
 done
 
-echo "[5/5] Testing in Godot..."
+echo "[5/5] Testing in Godot, the bridge, the command line end to end, and the generated bindings..."
 # Godot only loads an extension it has listed.
 list_extension() { # project extension
     mkdir -p "$1/.godot"
@@ -55,18 +55,31 @@ list_extension testbed/godot_dev fixtures_dev.gdextension
 list_extension .bloodot/release_game fixtures.gdextension
 timeout 60 .bloodot/bridge_check testbed/godot_dev .bloodot/release_game > .bloodot/bridge.log 2>&1 &
 bridge=$!
+cli/e2e.sh .bloodot/bloodot > .bloodot/e2e.log 2>&1 &
+e2e=$!
+# Nothing else uses this workspace's Blood store now; the bindings check their own copy.
+bindgen/verify.sh > .bloodot/gd-verify.log 2>&1 &
+gd=$!
 status=0
 wait "$runtime" || status=1
 wait "$demo" || status=1
 wait "$bridge" || status=1
+wait "$e2e" || status=1
+wait "$gd" || status=1
 echo "--- runtime tests (the errors are the ones under test)"
 cat .bloodot/runtime.log
 echo "--- demo tests"
 cat .bloodot/demo.log
 echo "--- bridge tests"
 cat .bloodot/bridge.log
+echo "--- command line tests"
+cat .bloodot/e2e.log
+echo "--- generated bindings tests"
+cat .bloodot/gd-verify.log
 # --quit-after exits 0, so a pass needs each suite's own last line.
 grep -q "RUNTIME TESTS PASSED" .bloodot/runtime.log || status=1
 grep -q "INTEGRATION TESTS PASSED" .bloodot/demo.log || status=1
 grep -q "BRIDGE TESTS PASSED" .bloodot/bridge.log || status=1
+grep -q "END-TO-END TESTS PASSED" .bloodot/e2e.log || status=1
+grep -q "GD TESTS PASSED" .bloodot/gd-verify.log || status=1
 exit "$status"

@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "bloodot_init"
+compatibility_minimum = "4.8"
+
+[libraries]
+
+linux.debug.x86_64 = "res://bin/libgd_probe.so"
+linux.debug.arm64 = "res://bin/libgd_probe.so"
+macos.debug = "res://bin/libgd_probe.dylib"
