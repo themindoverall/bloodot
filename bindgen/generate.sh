@@ -8,11 +8,13 @@ if [[ ! -s "$api/extension_api.json" ]]; then
     mkdir -p "$api"
     (cd "$api" && timeout 120 godot --headless --quit-after 100 --dump-extension-api-with-docs > dump.log 2>&1)
 fi
-if [[ ! -e .bloodot/gd/package.blood ]]; then
-    # An empty package lets the workspace load, so the generator can be built.
-    mkdir -p .bloodot/gd/src
-    echo 'Package { name: "gd", version: "0.1.0" }' > .bloodot/gd/package.blood
-    echo 'namespace gd' > .bloodot/gd/src/engine.blood
-fi
-blood build bloodot_bindgen.main -o .bloodot/bindgen
+# The generator needs no other package. Building it in a workspace of its own works when this one
+# does not load, because `gd` is missing or older than the code that uses it.
+alone=.bloodot/bindgen_workspace
+mkdir -p "$alone"
+rm -rf "$alone/bindgen"
+cp -r bindgen "$alone/bindgen"
+echo 'Workspace { members: ["bindgen"] }' > "$alone/workspace.blood"
+root="$PWD"
+(cd "$alone" && blood build bloodot_bindgen.main -o "$root/.bloodot/bindgen")
 .bloodot/bindgen "$api/extension_api.json" -o .bloodot/gd | head -n 1
