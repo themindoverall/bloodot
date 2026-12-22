@@ -1,0 +1,139 @@
+/// Running `blood` and `godot`, and turning what they say into diagnostics.
+namespace bloodot_cli
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// Runs `program` to its end with its output captured, whatever status it leaves.
+pub fn capture(program: str, args: [str], cwd: str, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { Failure } {
+    let cmd = std.sys.command(program)
+    cmd.args = [a.clone() for a in args]
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = seconds * SECOND
+    try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => fail not_started(program, kind),
+    }
+}
+
+/// The failure of a program that could not start or was stopped.
+pub fn not_started(program: str, kind: std.sys.IoKind) -> Failure {
+    if kind is .TimedOut {
+        return failure(EXIT_ENGINE, "${program}_timeout", "`${program}` did not finish in time and was stopped", "")
+    }
+    failure(EXIT_TOOLCHAIN, "no_${program}", "cannot run `${program}`: it is not on PATH", install_hint(program))
+}
+
+pub fn install_hint(program: str) -> str {
+    if program == "blood" { return "install Blood, then run `bloodot doctor`" }
+    if program == "godot" { return "install Godot and put it on PATH as `godot`, then run `bloodot doctor`" }
+    "install `${program}`, then run `bloodot doctor`"
+}
+
+pub fn succeeded(o: std.sys.Output) -> bool { o.status == std.sys.Exit.Code { code: 0u8 } }
+
+/// Both streams of a finished program, trimmed.
+pub fn both(o: std.sys.Output) -> str { "${o.stdout}${o.stderr}".trim() }
+
+/// `0.0.19` from `blood 0.0.19 (#5e13f0cd, ..)`.
+pub fn blood_version(cwd: str) -> str needs { std.sys.Process } fails { Failure } {
+    let o = capture("blood", ["--version"], cwd, 30)?
+    let words = o.stdout.trim().split(" ")
+    if !succeeded(o) || words.len() < 2u64 {
+        fail failure(EXIT_TOOLCHAIN, "blood_broken", "`blood --version` did not answer: ${both(o)}", install_hint("blood"))
+    }
+    words[1].clone()
+}
+
+/// `4.8.stable.official.6b1d9928d`.
+pub fn godot_version(cwd: str) -> str needs { std.sys.Process } fails { Failure } {
+    let o = capture("godot", ["--version"], cwd, 30)?
+    let version = o.stdout.trim()
+    if !succeeded(o) || config.version_parts(version) is .None {
+        // A version manager's shim is on PATH even when no version is chosen here.
+        fail failure(
+            EXIT_TOOLCHAIN, "godot_broken", "`godot --version` did not answer: ${both(o)}",
+            "if `godot` belongs to a version manager such as asdf or mise, choose a version for this folder",
+        )
+    }
+    version
+}
+
+/// The part of `blood --json check` and `blood --json build` this reads. A refused workspace has
+/// a `message` and no `diagnostics`.
+@derive(std.Json)
+priv struct BloodAnswer {
+    ok: bool
+    @std.Json(default: true)
+    diagnostics: Vec<str>
+    @std.Json(default: true)
+    error: str
+    @std.Json(default: true)
+    message: str
+}
+
+/// What `blood --json` found wrong; empty when it passed. The glue names what the game defines, so
+/// a mistake in the game shows up there again: those repeats are left out.
+pub fn blood_problems(o: std.sys.Output, root: str) -> Vec<Diagnostic> {
+    let answer: BloodAnswer = try { std.json.decode(o.stdout.trim())? } catch {
+        _ => return if succeeded(o) { [] } else { [diagnostic("blood_failed", "`blood` failed: ${both(o)}", "")] },
+    }
+    if answer.ok && succeeded(o) { return [] }
+    let all = [blood_diagnostic(d) for d in answer.diagnostics]
+    let own = [d.clone() for d in all if !(d.path ?? "").starts_with("${GLUE}/")]
+    let out = if own.len() > 0u64 { own } else { all }
+    if out.len() == 0 {
+        let code = if answer.error == "" { "blood_failed" } else { "blood:${answer.error}" }
+        let said = if answer.message == "" { both(o) } else { answer.message.replace("${root}/", "") }
+        out.push(diagnostic(code, said, ""))
+    }
+    out
+}
+
+/// Blood's JSON holds formatted text: `[contract] rejected CODE: MESSAGE (in FILE:LINE:COL)`, or
+/// `[check] rejected CODE: MESSAGE at FILE:LINE:COL (expr N)` and perhaps more lines.
+pub fn blood_diagnostic(text: str) -> Diagnostic {
+    let line = text.lines()[0].clone()
+    let first = before(line, " (expr ") ?? line
+    let d = diagnostic("blood", text, "")
+    if after(first, " rejected ") is .Some(rest) {
+        if before(rest, ": ") is .Some(code) {
+            d.code = "blood:${code}"
+            d.message = rest[code.len() + 2u64..rest.len()].clone()
+        }
+    }
+    for mark in [" (in ", " at "] {
+        if last_after(first, mark) is .Some(tail) {
+            if place(tail) is .Some(p) {
+                d.path = .Some(p.0.clone())
+                d.line = .Some(p.1)
+                d.col = .Some(p.2)
+                let place_len = mark.len() + tail.len()
+                if d.message.ends_with("${mark}${tail}") { d.message = d.message[0u64..d.message.len() - place_len].clone() }
+                break
+            }
+        }
+    }
+    d
+}
+
+/// `FILE:LINE:COL`, with or without a closing parenthesis.
+priv fn place(text: str) -> Option<(str, u64, u64)> {
+    let parts = text.replace(")", "").trim().split(":")
+    if parts.len() != 3u64 { return .None }
+    try { .Some((parts[0].clone(), std.num.parse_u64(parts[1])?, std.num.parse_u64(parts[2])?)) } catch { _ => .None }
+}
+
+pub fn before(text: str, mark: str) -> Option<str> {
+    let at = try { text.find(mark)? } catch { std.NotFound => return .None }
+    .Some(text[0u64..at].clone())
+}
+
+pub fn after(text: str, mark: str) -> Option<str> {
+    let at = try { text.find(mark)? } catch { std.NotFound => return .None }
+    .Some(text[at + mark.len()..text.len()].clone())
+}
+
+pub fn last_after(text: str, mark: str) -> Option<str> {
+    let parts = text.split(mark)
+    if parts.len() < 2u64 { return .None }
+    .Some(parts[parts.len() - 1u64].clone())
+}

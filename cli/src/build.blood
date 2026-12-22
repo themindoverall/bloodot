@@ -1,0 +1,19 @@
+/// `bloodot build`: sync, then compile the glue package into the library Godot loads.
+namespace bloodot_cli
+
+/// [[build]] for the project around the folder `start`.
+pub fn build_in(start: str, release: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    build(open_project(start)?, release, mut report)?
+}
+
+pub fn build(p: Project, release: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let _ = sync(p, false, mut report)?
+    let library = "godot/_gen/bin/${godot.library_name(std.os.target())}"
+    try { std.sys.Fs.make_dir_all(p.at("godot/_gen/bin"))? } catch { std.sys.IoError { .. } => fail cannot("write", "godot/_gen/bin") }
+    let args: Vec<str> = ["--json", "build", GLUE, "--emit", "cdylib", "-o", library.clone()]
+    if release { args.push("--release") }
+    let problems = blood_problems(capture("blood", args, p.root, BLOOD_SECONDS)?, p.root)
+    if problems.len() > 0u64 { fail Failure { exit: EXIT_FAILED, diagnostics: problems } }
+    report.artifact = .Some(library)
+    EXIT_OK
+}

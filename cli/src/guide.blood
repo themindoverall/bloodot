@@ -1,0 +1,135 @@
+/// `bloodot guide`: short topics for the bloodot that prints them. Blood examples are cut from
+/// the files `new` writes, never typed here, so they always compile.
+namespace bloodot_cli.guide
+
+pub struct Topic { pub name: str, pub about: str }
+
+pub fn topics() -> Vec<Topic> {
+    [
+        Topic { name: "start", about: "from an empty folder to a running game" },
+        Topic { name: "layout", about: "what each folder is for and who writes it" },
+        Topic { name: "classes", about: "a Godot class in Blood: fields, hooks, methods, signals" },
+        Topic { name: "testing", about: "testing game code without Godot" },
+        Topic { name: "config", about: "bloodot.toml and bloodot.lock" },
+        Topic { name: "json", about: "--json output and exit codes, for scripts and agents" },
+    ]
+}
+
+pub fn index() -> str {
+    let out = "bloodot guide TOPIC\n\n"
+    for t in topics() {
+        let name = t.name.clone()
+        while name.len() < 9u64 { name.push(" ") }
+        out.push("  ${name}${t.about}\n")
+    }
+    out
+}
+
+pub fn text(topic: str) -> Option<str> {
+    if topic == "start" { return .Some(START) }
+    if topic == "layout" { return .Some(LAYOUT) }
+    if topic == "classes" { return .Some(classes()) }
+    if topic == "testing" { return .Some(testing()) }
+    if topic == "config" { return .Some(config_topic()) }
+    if topic == "json" { return .Some(JSON) }
+    .None
+}
+
+/// The part of `source` from the line that starts with `from` up to the one that starts with
+/// `to`, as a Blood code block. Traps if either is gone, which a test turns into a failure.
+priv fn excerpt(source: str, from: str, to: str) -> str {
+    let start = source.find("\n${from}") ?? source.len()
+    let end = if to == "" { source.len() } else { source.find("\n${to}") ?? 0u64 }
+    "```blood\n${source[start + 1u64..end].trim()}\n```\n"
+}
+
+priv const START: str = r#"# Start
+
+```sh
+bloodot doctor
+bloodot new my-game
+cd my-game
+bloodot run
+```
+
+`run` syncs, builds and starts the game. Without a display, and to stop by itself:
+
+```sh
+bloodot run --headless --timeout 60 -- --quit-after 120
+```
+
+Everything after `--` goes to Godot. After an edit, `bloodot check` is the quickest answer and
+`blood test` runs the tests. On a fresh clone, run `bloodot sync` before any `blood` command:
+the workspace names folders that are not in version control.
+"#
+
+priv const LAYOUT: str = r#"# Layout
+
+```text
+bloodot.toml      yours       the project's settings
+bloodot.lock      bloodot's   the versions it was built with; commit it
+sim/              yours       rules of the game; no engine, no capabilities
+game/             yours       Godot classes; no FFI
+godot/            yours       the Godot project: scenes, assets, project.godot
+godot/_gen/       bloodot's   the extension file and the built library
+glue/             bloodot's   connects game/ to Godot
+.bloodot/runtime  bloodot's   the runtime library, copied from this bloodot
+```
+
+Do not edit or commit what is bloodot's, except the lock: `bloodot sync` writes it again. In
+`godot/project.godot` it sets only the name, the main scene and the window size.
+"#
+
+priv fn classes() -> str {
+    let source = bloodot_cli.scaffold.GAME
+    let out = "# Classes\n\nGive each class a namespace of its own. Every field needs a default. Only fields marked `export`\nreach Godot; the others can hold any owned Blood data.\n\n"
+    out.push(excerpt(source, "@derive(bloodot.Signals)", "/// What one tick shows."))
+    out.push("\nHooks are found by name: `enter_tree`, `ready`, `process`, `physics_process`, `exit_tree`.\n\n")
+    out.push(excerpt(source, "pub fn Ball.ready", "pub fn Ball.start_at"))
+    out.push("\nWith a `present` function, `process` takes no engine and returns the frame to show, so tests can\ncall it. `present_physics` does the same for `physics_process`.\n\n")
+    out.push(excerpt(source, "/// Moves the ball.", "@derive(bloodot.Method)"))
+    out.push("\nA derived method can be called from GDScript:\n\n")
+    out.push(excerpt(source, "@derive(bloodot.Method)", ""))
+    out
+}
+
+priv fn testing() -> str {
+    let out = "# Testing\n\n`blood test` runs every test in milliseconds, without Godot. Put tests in `*_tests.blood` beside\nthe code.\n\n"
+    out.push(excerpt(bloodot_cli.scaffold.GAME_TESTS, "test ", ""))
+    out.push("\nTo see the class inside Godot, let a run end by itself and read its result:\n\n```sh\nbloodot run --headless --json --timeout 60 -- --quit-after 120\n```\n")
+    out
+}
+
+priv fn config_topic() -> str {
+    let out = "# bloodot.toml\n\n```toml\n"
+    for f in bloodot_cli.scaffold.files("My game") { if f.path == "bloodot.toml" { out.push(f.text) } }
+    out.push("```\n\nOnly `project.name` is required. An unknown key is an error.\n\n`bloodot.lock` holds the versions of Blood, Godot and the runtime library. When this machine has\nothers, every verb that builds stops with `version_drift`. To move the project to them:\n\n```sh\nbloodot sync --upgrade\n```\n")
+    out
+}
+
+priv const JSON: str = r#"# JSON
+
+With `--json` a verb prints exactly one JSON object on stdout, even for a mistyped command. What
+`blood` and `godot` print is inside it. Every verb has the same fields:
+
+```text
+verb, ok       the verb, and whether it succeeded
+classes        Godot classes found in game/
+changed        files written
+artifact       the library `build` made, or null
+probes         what `doctor` found: name, status, detail, blocks
+output         text the verb exists to print, such as Godot's output
+diagnostics    code, message, path, line, col, fix; the last four can be null
+```
+
+A code that starts with `blood:` comes from the Blood compiler.
+
+```text
+0    success
+1    the game does not compile, breaks a rule, or failed while running
+2    the command line, bloodot.toml or the layout is wrong
+3    a tool is missing, broken or not the locked version
+4    Godot crashed or ran out of time
+101  Blood code trapped while the game ran
+```
+"#

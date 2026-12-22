@@ -1,0 +1,27 @@
+/// `bloodot new`.
+namespace bloodot_cli
+
+pub fn new_project(path: str, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    // Ask first for what `sync` needs, so a machine that cannot finish leaves no half project.
+    let _ = runtime_home()?
+    let _ = blood_version("")?
+    refuse_occupied(path)?
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { .. } => fail cannot("write", path) }
+    let root = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => fail cannot("read", path) }
+    let name = gen.package_name(root)
+    if name == "" || !config.is_plain(name) {
+        fail failure(EXIT_USAGE, "bad_name", "`${path}` does not end in a name a project can have", "use letters, digits, spaces and dashes")
+    }
+    for f in scaffold.files(name) { put(root, f.path, f.text, mut report.changed)? }
+    sync(open_project(root)?, false, mut report)?
+}
+
+priv fn refuse_occupied(path: str) needs { std.sys.Fs } fails { Failure } {
+    if !is_there(path) { return }
+    let entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => fail failure(EXIT_USAGE, "not_empty", "`${path}` exists and is not a folder", "choose another path"),
+    }
+    if entries.len() > 0u64 {
+        fail failure(EXIT_USAGE, "not_empty", "`${path}` is not empty", "choose a path that does not exist yet")
+    }
+}

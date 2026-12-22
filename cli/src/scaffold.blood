@@ -1,0 +1,204 @@
+/// `bloodot new`: the files of a fresh project. `bloodot guide` shows the same text, so an
+/// example a reader copies is one that `new` ships and the end-to-end test builds.
+namespace bloodot_cli.scaffold
+
+pub struct File { pub path: str, pub text: str }
+
+/// Every file `new` writes. The glue, the runtime library and `godot/_gen/` come from `sync`.
+pub fn files(name: str) -> Vec<File> {
+    let c = bloodot_cli.config.Config { name: name.clone(), main_scene: "scenes/main.tscn", godot: "4.8", width: 1152, height: 648 }
+    [
+        File { path: "bloodot.toml", text: manifest(c) },
+        File { path: "workspace.blood", text: WORKSPACE },
+        File { path: ".gitignore", text: GITIGNORE },
+        File { path: "sim/package.blood", text: SIM_PACKAGE },
+        File { path: "sim/src/bounce.blood", text: SIM },
+        File { path: "sim/src/bounce_tests.blood", text: SIM_TESTS },
+        File { path: "game/package.blood", text: GAME_PACKAGE },
+        File { path: "game/src/ball.blood", text: GAME },
+        File { path: "game/src/ball_tests.blood", text: GAME_TESTS },
+        File { path: "godot/project.godot", text: bloodot_cli.godot.apply(PROJECT_GODOT, bloodot_cli.godot.settings(c)) },
+        File { path: "godot/scenes/main.tscn", text: MAIN_SCENE },
+    ]
+}
+
+priv fn manifest(c: bloodot_cli.config.Config) -> str {
+    let out = "# `bloodot sync` copies these settings into godot/project.godot.\n[project]\nname = \"${c.name}\"\n"
+    out.push("main_scene = \"${c.main_scene}\"   # inside godot/\n\n")
+    out.push("[toolchain]\ngodot = \"${c.godot}\"   # the oldest Godot the game loads in\n\n")
+    out.push("[display]\nwidth = ${c.width}\nheight = ${c.height}\n")
+    out
+}
+
+pub const WORKSPACE: str = r#"// glue/ and .bloodot/runtime/ are written by `bloodot sync`. Blood cannot load this workspace
+// without them, so on a fresh clone run that first.
+Workspace {
+    members: ["sim", "game", "glue", ".bloodot/runtime"]
+}
+"#
+
+pub const GITIGNORE: str = r#"# Written again by `bloodot sync` and `bloodot build`.
+/.blood/
+/.bloodot/
+/glue/
+/godot/_gen/
+# Godot's own cache.
+/godot/.godot/
+"#
+
+pub const SIM_PACKAGE: str = r#"// The rules of the game: no engine, no capabilities.
+Package {
+    name: "sim"
+    version: "0.1.0"
+    caps: []
+}
+"#
+
+pub const SIM: str = r#"/// Motion between two walls.
+namespace sim.bounce
+
+@derive(Copy)
+pub struct Mover {
+    pub x: f64
+    /// Units per second; negative moves left.
+    pub velocity: f64
+    pub bounces: i64 = 0
+}
+
+/// Moves for `dt` seconds and turns around at `left` and `right`.
+pub fn Mover.step(m: Mover, left: f64, right: f64, dt: f64) -> Mover {
+    let x = m.x + m.velocity * dt
+    if x > right && m.velocity > 0.0 {
+        return Mover { x: right, velocity: -m.velocity, bounces: m.bounces + 1 }
+    }
+    if x < left && m.velocity < 0.0 {
+        return Mover { x: left, velocity: -m.velocity, bounces: m.bounces + 1 }
+    }
+    Mover { x, ..m }
+}
+"#
+
+pub const SIM_TESTS: str = r#"namespace sim.bounce
+
+test "a mover turns around at each wall" {
+    let m = Mover { x: 5.0, velocity: 10.0 }
+    for _ in 0..4 { m = m.step(0.0, 10.0, 0.25) }
+    assert m.bounces == 1 && m.velocity == -10.0
+    for _ in 0..8 { m = m.step(0.0, 10.0, 0.25) }
+    assert m.bounces == 2 && m.velocity == 10.0
+}
+"#
+
+pub const GAME_PACKAGE: str = r#"// The Godot classes. No `ffi` field: only the generated glue package reaches C.
+Package {
+    name: "game"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodot" }
+        Dep { name: "sim" }
+    ]
+}
+"#
+
+pub const GAME: str = r#"/// `Ball`: a node that moves between the sides of the screen.
+namespace game.ball
+
+@derive(bloodot.Signals)
+pub enum Signals {
+    Bounced { count: i64 }
+}
+
+@derive(bloodot.Class)
+@bloodot.Class(name: "Ball", base: "Node2D")
+pub struct Ball {
+    /// Units per second. Set it in the Godot inspector.
+    @bloodot.Class(export, hint: "range:0,2000,1")
+    pub speed: f32 = 600.0f32
+
+    pub y: f32 = 0.0f32
+    pub mover: sim.bounce.Mover = sim.bounce.Mover { x: 0.0, velocity: 0.0 }
+}
+
+/// What one tick shows.
+@derive(Copy)
+pub struct Frame {
+    pub position: bloodot.Vector2
+    /// The number of bounces so far, on a tick that bounced.
+    pub bounced: Option<i64>
+}
+
+pub const LEFT: f64 = 32.0
+pub const RIGHT: f64 = 1120.0
+
+pub fn Ball.ready(mut s: Ball, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+    s.start_at(me.node().position())
+    if !bloodot.Scene.is_editor_hint() { bloodot.Scene.print("[Ball] ready") }
+}
+
+pub fn Ball.start_at(mut s: Ball, at: bloodot.Vector2) {
+    s.y = at.y
+    s.mover = sim.bounce.Mover { x: at.x.to_f64(), velocity: s.speed.to_f64() }
+}
+
+/// Moves the ball. It touches no engine state, so a test can call it.
+pub fn Ball.process(mut s: Ball, delta: f64) -> Frame {
+    let before = s.mover.bounces
+    s.mover = s.mover.step(LEFT, RIGHT, delta)
+    Frame {
+        position: bloodot.Vector2.new(s.mover.x.to_f32(), s.y),
+        bounced: if s.mover.bounces > before { .Some(s.mover.bounces) } else { .None },
+    }
+}
+
+/// Shows what `process` returned.
+pub fn Ball.present(me: bloodot.Me<bloodot.Node2D, Signals>, frame: Frame) needs { bloodot.Scene } {
+    me.node().set_position(frame.position)
+    if frame.bounced is .Some(count) { me.emit(.Bounced { count }) }
+}
+
+@derive(bloodot.Method)
+pub fn Ball.get_bounces(s: Ball) -> i64 { s.mover.bounces }
+"#
+
+pub const GAME_TESTS: str = r#"namespace game.ball
+
+test "a ball crosses the screen and bounces once" {
+    let ball = Ball {}
+    ball.start_at(bloodot.Vector2.new(576.0f32, 324.0f32))
+    let bounces: i64 = 0
+    for _ in 0..60 {
+        let frame = ball.process(1.0 / 60.0)
+        assert frame.position.y == 324.0f32
+        if frame.bounced is .Some(_) { bounces = bounces + 1 }
+    }
+    assert bounces == 1 && ball.get_bounces() == 1
+    assert ball.mover.velocity < 0.0
+}
+"#
+
+pub const PROJECT_GODOT: str = r#"; Yours and the Godot editor's. `bloodot sync` sets only the project name, the main scene and
+; the window size, from bloodot.toml, and leaves every other line alone.
+
+config_version=5
+
+[application]
+
+config/features=PackedStringArray("4.8", "GL Compatibility")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+"#
+
+pub const MAIN_SCENE: str = r#"[gd_scene format=3]
+
+[node name="Main" type="Node2D"]
+
+[node name="Ball" type="Ball" parent="."]
+position = Vector2(576, 324)
+
+[node name="Shape" type="Polygon2D" parent="Ball"]
+color = Color(1, 0.36, 0.36, 1)
+polygon = PackedVector2Array(0, -32, 23, -23, 32, 0, 23, 23, 0, 32, -23, 23, -32, 0, -23, -23)
+"#

@@ -1,0 +1,89 @@
+namespace bloodot_cli
+
+@derive(std.Json)
+priv struct Printed { verb: str, ok: bool, output: str, diagnostics: Vec<PrintedDiagnostic> }
+
+@derive(std.Json)
+priv struct PrintedDiagnostic { code: str, message: str }
+
+/// The exit code and stdout of a command line that does not reach a verb.
+priv fn refused(args: Vec<str>) -> (u8, str) {
+    provide { std.sys.Stdio.Capture } {
+        let exit = try {
+            let _ = cli.parse_versioned<Args>("bloodot", VERSION, args)?
+            99u8
+        } catch { u => refuse_usage(move u, wants_json(args)) }
+        (exit, std.sys.Stdio.Capture.stdout_text() ?? "")
+    }
+}
+
+test "a mistyped command line is one JSON object under --json" {
+    let (exit, text) = refused(["biuld", "--json"])
+    assert exit == EXIT_USAGE && text.lines().len() == 1
+    let printed: Printed = std.json.decode(text.trim())?
+    assert !printed.ok && printed.diagnostics[0].code == "usage"
+}
+
+test "help under --json is one JSON object that succeeds" {
+    let (exit, text) = refused(["run", "--json", "--help"])
+    let printed: Printed = std.json.decode(text.trim())?
+    assert exit == EXIT_OK && printed.ok && printed.output.contains("--headless")
+}
+
+test "--json after -- belongs to godot" {
+    assert !wants_json(["run", "--", "--json"]) && wants_json(["run", "--json", "--"])
+}
+
+test "godot's arguments keep their dashes" {
+    let args: Args = cli.parse_versioned("bloodot", VERSION, ["run", "--headless", "--", "--quit-after", "5"])?
+    assert args is .Run { headless, godot_args, .. } && headless && godot_args == ["--quit-after", "5"]
+}
+
+/// The bodies of a text's fenced blocks marked `language`.
+priv fn fenced(text: str, language: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("```")
+    for i in 0u64..parts.len() {
+        if i % 2u64 == 1u64 && parts[i].starts_with("${language}\n") {
+            out.push(parts[i][language.len() + 1u64..parts[i].len()].clone())
+        }
+    }
+    out
+}
+
+test "every Blood example in the guide is text that new writes" {
+    let sources = [f.text.clone() for f in scaffold.files("x")]
+    let examples: u64 = 0
+    for t in guide.topics() {
+        let text = guide.text(t.name) ?? ""
+        assert text != ""
+        for example in fenced(text, "blood") {
+            examples = examples + 1u64
+            assert example.trim().len() > 40u64
+            let shipped = false
+            for s in sources { if s.contains(example.trim()) { shipped = true } }
+            assert shipped
+        }
+    }
+    assert examples >= 5u64
+}
+
+test "every bloodot command in the guide parses" {
+    let commands: u64 = 0
+    for t in guide.topics() {
+        for block in fenced(guide.text(t.name) ?? "", "sh") {
+            for line in block.lines() {
+                if !line.starts_with("bloodot ") { continue }
+                commands = commands + 1u64
+                let words = line.split(" ")
+                let _ = cli.parse_versioned<Args>("bloodot", VERSION, words.slice(1u64, words.len()))?
+            }
+        }
+    }
+    assert commands >= 5u64
+}
+
+test "the guide's manifest example is one the parser accepts" {
+    let block = fenced(guide.text("config") ?? "", "toml")
+    assert block.len() == 1 && config.parse(block[0])?.name == "My game"
+}
