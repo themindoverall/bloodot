@@ -5,7 +5,7 @@ pub const TAU: f64 = 6.28318530717958647692
 
 /// Godot 2D vector matching Godot's 64-bit single-precision `Vector2` ABI (8 bytes).
 @repr(C)
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Vector2 {
     pub x: f32
     pub y: f32
@@ -80,7 +80,7 @@ pub fn Vector2.angle(v: Vector2) -> f32 {
 
 /// Godot integer 2D vector (`Vector2i`, 8 bytes).
 @repr(C)
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Vector2i {
     pub x: i32
     pub y: i32
@@ -88,7 +88,7 @@ pub struct Vector2i {
 
 /// Godot 3D vector matching Godot's single-precision `Vector3` ABI (12 bytes).
 @repr(C)
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Vector3 {
     pub x: f32
     pub y: f32
@@ -121,7 +121,7 @@ pub fn Vector3.dot(a: Vector3, b: Vector3) -> f32 {
 
 /// Godot RGBA color matching `Color` ABI (16 bytes).
 @repr(C)
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Color {
     pub r: f32
     pub g: f32

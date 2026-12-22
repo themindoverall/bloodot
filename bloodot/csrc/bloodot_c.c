@@ -46,7 +46,11 @@ enum {
     BLOODOT_SLOT_READY = 3,
     BLOODOT_SLOT_PROCESS = 4,
     BLOODOT_SLOT_PHYSICS_PROCESS = 5,
-    BLOODOT_SLOT_EXIT_TREE = 6
+    BLOODOT_SLOT_EXIT_TREE = 6,
+    /* Read, check and replace the state as JSON. Only dev glue handles these. */
+    BLOODOT_SLOT_STATE_GET = 7,
+    BLOODOT_SLOT_STATE_CHECK = 8,
+    BLOODOT_SLOT_STATE_SET = 9
 };
 
 /* Cached GDExtension interface function pointers */
@@ -146,14 +150,17 @@ typedef struct {
     int32_t return_type;
     uint32_t arg_count;
     int32_t arg_types[BLOODOT_MAX_ARGS];
+    char name[64];
 } BloodotMethodDesc;
 
 /* Per-node header. The state itself lives in Blood, behind a std.hot handle. */
-typedef struct {
+typedef struct BloodotInstance {
     GDExtensionObjectPtr godot_obj;
     uint64_t state_box;
     uint32_t class_id;
     uint32_t flags;
+    struct BloodotInstance *prev; /* every live instance is on the g_instances list */
+    struct BloodotInstance *next;
 } BloodotInstance;
 
 typedef struct {
@@ -185,6 +192,8 @@ static uint32_t g_class_cap = 0;
 static BloodotMethodDesc *g_methods = NULL;
 static uint32_t g_method_count = 0;
 static uint32_t g_method_cap = 0;
+static BloodotInstance *g_instances = NULL;
+static const BloodotObserver *g_observer = NULL;
 static _Thread_local BloodotFrame *g_frame = NULL;
 
 static bool bloodot_reserve(void **items, uint32_t *cap, uint32_t needed, size_t item_size) {
@@ -343,30 +352,45 @@ static const char *bloodot_slot_name(uint32_t slot) {
         case BLOODOT_SLOT_PROCESS: return "process";
         case BLOODOT_SLOT_PHYSICS_PROCESS: return "physics_process";
         case BLOODOT_SLOT_EXIT_TREE: return "exit_tree";
-        default: return "method";
+        case BLOODOT_SLOT_STATE_GET: return "state_get";
+        case BLOODOT_SLOT_STATE_CHECK: return "state_check";
+        case BLOODOT_SLOT_STATE_SET: return "state_set";
+        default: return NULL;
     }
 }
 
-static void bloodot_report_trap(uint32_t class_id, uint32_t slot) {
+static const char *bloodot_call_name(uint32_t class_id, uint32_t slot) {
+    const char *name = bloodot_slot_name(slot);
+    for (uint32_t i = 0; !name && i < g_method_count; i++) {
+        if (g_methods[i].class_id == class_id && g_methods[i].slot == slot) name = g_methods[i].name;
+    }
+    return name ? name : "method";
+}
+
+static void bloodot_report_trap(GDExtensionObjectPtr obj, uint32_t class_id, uint32_t slot, bool disabled) {
     int32_t code = blood_last_trap_code ? blood_last_trap_code() : -1;
     const char *msg = blood_last_trap_msg ? blood_last_trap_msg() : NULL;
     const char *cls = class_id < g_class_count ? g_classes[class_id].name : "<registration>";
     char text[1024];
     snprintf(text, sizeof(text),
         "bloodot_trap: Blood trapped in %s.%s (slot %u, code %d): %s%s",
-        cls, bloodot_slot_name(slot), slot, code, msg ? msg : "unknown",
-        class_id < g_class_count ? ". This instance is disabled." : "");
+        cls, bloodot_call_name(class_id, slot), slot, code, msg ? msg : "unknown",
+        disabled ? ". This instance is disabled." : "");
     if (g_api.print_error) {
         g_api.print_error(text, cls, "bloodot", 0, 0);
     } else {
         fprintf(stderr, "%s\n", text);
+    }
+    if (g_observer) {
+        g_observer->trapped(obj, cls, bloodot_call_name(class_id, slot), slot, code, msg ? msg : "unknown");
     }
 }
 
 /*
  * Every C -> Blood call goes through here. On success the signals emitted during the call are
  * sent, in order, now that Blood has committed the instance state. On a trap they are discarded
- * and the instance is poisoned, because traps skip `defer` and may leave state half-written.
+ * and the instance is poisoned, because traps skip `defer` and may leave state half-written. The
+ * JSON slots are the exception: they convert a copy, so a trap there leaves the state intact.
  * Returns false if the call was refused or trapped.
  */
 static bool bloodot_enter(
@@ -383,8 +407,9 @@ static bool bloodot_enter(
 
     bool ok = status == BLOODOT_DISPATCH_OK;
     if (!ok) {
-        if (inst) inst->flags |= BLOODOT_FLAG_POISONED;
-        bloodot_report_trap(class_id, slot);
+        bool json = slot >= BLOODOT_SLOT_STATE_GET && slot <= BLOODOT_SLOT_STATE_SET;
+        if (inst && !json) inst->flags |= BLOODOT_FLAG_POISONED;
+        bloodot_report_trap(inst ? inst->godot_obj : NULL, class_id, slot, inst && !json);
     }
 
     /* A signal handler may free this node, so `inst` is not touched past this point. */
@@ -424,6 +449,17 @@ static const GDExtensionInstanceBindingCallbacks g_binding_callbacks = {
     bloodot_binding_reference
 };
 
+static BloodotInstance *bloodot_instance_new(GDExtensionObjectPtr obj, uint32_t class_id) {
+    BloodotInstance *inst = (BloodotInstance *)calloc(1, sizeof(BloodotInstance));
+    if (!inst) return NULL;
+    inst->godot_obj = obj;
+    inst->class_id = class_id;
+    inst->next = g_instances;
+    if (g_instances) g_instances->prev = inst;
+    g_instances = inst;
+    return inst;
+}
+
 static GDExtensionObjectPtr bloodot_create_instance_common(void *p_class_userdata, GDExtensionBool p_notify_postinitialize) {
     uint32_t class_id = (uint32_t)(uintptr_t)p_class_userdata;
     if (class_id >= g_class_count) return NULL;
@@ -439,11 +475,8 @@ static GDExtensionObjectPtr bloodot_create_instance_common(void *p_class_userdat
     gd_sn_destroy(&parent_sn);
     if (!obj) return NULL;
 
-    BloodotInstance *inst = (BloodotInstance *)calloc(1, sizeof(BloodotInstance));
+    BloodotInstance *inst = bloodot_instance_new(obj, class_id);
     if (!inst) return NULL;
-
-    inst->godot_obj = obj;
-    inst->class_id = class_id;
 
     GdStringName class_sn = gd_sn_from_cstr(desc->name);
     g_api.object_set_instance(obj, &class_sn, (GDExtensionClassInstancePtr)inst);
@@ -472,11 +505,8 @@ static GDExtensionClassInstancePtr bloodot_recreate_instance(
     uint32_t class_id = (uint32_t)(uintptr_t)p_class_userdata;
     if (class_id >= g_class_count) return NULL;
 
-    BloodotInstance *inst = (BloodotInstance *)calloc(1, sizeof(BloodotInstance));
+    BloodotInstance *inst = bloodot_instance_new(p_object, class_id);
     if (!inst) return NULL;
-
-    inst->godot_obj = p_object;
-    inst->class_id = class_id;
 
     if (g_api.object_set_instance_binding) {
         g_api.object_set_instance_binding(p_object, g_api.library, inst, &g_binding_callbacks);
@@ -490,6 +520,8 @@ static void bloodot_free_instance(void *p_class_userdata, GDExtensionClassInstan
     BloodotInstance *inst = (BloodotInstance *)p_instance;
     if (!inst) return;
     if (inst->state_box) bloodot_enter(inst, class_id, BLOODOT_SLOT_FREE, NULL, 0.0);
+    if (inst->prev) inst->prev->next = inst->next; else g_instances = inst->next;
+    if (inst->next) inst->next->prev = inst->prev;
     free(inst);
 }
 
@@ -941,6 +973,7 @@ uint8_t bloodot_bind_method(
     m->slot = slot;
     m->return_type = return_type;
     m->arg_count = arg_count;
+    copy_cstr_trunc(m->name, sizeof(m->name), method_name, method_name_len);
     for (uint32_t i = 0; i < arg_count; i++) {
         m->arg_types[i] = arg_types[i];
     }
@@ -1100,6 +1133,43 @@ uint64_t bloodot_instance_state_box(uint64_t inst_ptr) {
 void bloodot_instance_set_state_box(uint64_t inst_ptr, uint64_t state_box) {
     BloodotInstance *inst = (BloodotInstance *)(uintptr_t)inst_ptr;
     if (inst) inst->state_box = state_box;
+}
+
+/* -------- Host seam -------- */
+
+void bloodot_observe(const BloodotObserver *observer) { g_observer = observer; }
+
+void *bloodot_proc_address(const char *name) {
+    return g_api.get_proc ? (void *)g_api.get_proc(name) : NULL;
+}
+
+void *bloodot_library(void) { return g_api.library; }
+
+uint8_t bloodot_enter_class(uint32_t class_id, uint32_t slot) {
+    return bloodot_enter(NULL, class_id, slot, NULL, 0.0) ? 1 : 0;
+}
+
+uint64_t bloodot_instance_next(uint64_t inst_ptr) {
+    BloodotInstance *inst = (BloodotInstance *)(uintptr_t)inst_ptr;
+    return (uint64_t)(uintptr_t)(inst ? inst->next : g_instances);
+}
+
+const char *bloodot_instance_class(uint64_t inst_ptr) {
+    BloodotInstance *inst = (BloodotInstance *)(uintptr_t)inst_ptr;
+    return inst && inst->class_id < g_class_count ? g_classes[inst->class_id].name : "";
+}
+
+uint8_t bloodot_instance_disabled(uint64_t inst_ptr) {
+    BloodotInstance *inst = (BloodotInstance *)(uintptr_t)inst_ptr;
+    return inst && (inst->flags & BLOODOT_FLAG_POISONED) ? 1 : 0;
+}
+
+uint8_t bloodot_instance_state(uint64_t inst_ptr, uint32_t slot, const void *arg, void *ret) {
+    BloodotInstance *inst = (BloodotInstance *)(uintptr_t)inst_ptr;
+    if (!inst || slot < BLOODOT_SLOT_STATE_GET || slot > BLOODOT_SLOT_STATE_SET) return 0;
+    GDExtensionConstVariantPtr args[1] = { arg };
+    BloodotCallContext ctx = { args, arg ? 1u : 0u, ret, true };
+    return bloodot_enter(inst, inst->class_id, slot, &ctx, 0.0) ? 1 : 0;
 }
 
 /* -------- Call context: argument readers -------- */
@@ -1361,6 +1431,7 @@ static bool emit_now(BloodotEmitContext *e) {
     for (uint32_t i = 0; i < e->count; i++) {
         ptrs[i] = &e->args[i];
     }
+    if (g_observer) g_observer->emitted(obj, ptrs, e->count);
 
     GdVariant ret;
     g_api.variant_new_nil(&ret);

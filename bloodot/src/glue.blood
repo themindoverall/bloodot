@@ -9,6 +9,10 @@ pub const SLOT_READY: u32 = 3u32
 pub const SLOT_PROCESS: u32 = 4u32
 pub const SLOT_PHYSICS_PROCESS: u32 = 5u32
 pub const SLOT_EXIT_TREE: u32 = 6u32
+/// Read, check and replace the state as JSON. `bloodot gen` handles these only with `--bridge`.
+pub const SLOT_STATE_GET: u32 = 7u32
+pub const SLOT_STATE_CHECK: u32 = 8u32
+pub const SLOT_STATE_SET: u32 = 9u32
 /// Method `i` is slot `SLOT_METHOD + i`.
 pub const SLOT_METHOD: u32 = 16u32
 /// Exported field `i` is read by slot `SLOT_PROP + 2i` and written by the next one.
@@ -46,6 +50,35 @@ pub fn take<T: std.Storable>(handle: u64) -> Option<T> { std.hot.try_box_take<T>
 
 /// Commits the state after a call.
 pub fn put<T: std.Storable>(handle: u64, move state: T) { std.hot.box_put(handle, move state) }
+
+// -------- state as JSON, for dev glue --------
+
+pub fn is_state_slot(slot: u32) -> bool { slot >= SLOT_STATE_GET && slot <= SLOT_STATE_SET }
+
+/// Runs a state slot for a class that derives `std.Json`. `GET` returns the JSON, or nil when the
+/// node is running a call. `CHECK` and `SET` return true, or a string saying what is wrong.
+///
+/// Conversion works on a copy while the state is in its box, so a trap in it loses nothing.
+pub fn state<T: std.Json + std.Clone + std.Storable>(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx) needs { bloodot.Raw } {
+    let handle = handle(inst)
+    if slot == SLOT_STATE_GET {
+        let .Some(s) = take<T>(handle) else { return ctx.ret_nil() }
+        let copy = s.clone()
+        put(handle, move s)
+        return ctx.ret_str(std.json.encode(copy))
+    }
+    let next: T = try { std.json.decode(ctx.arg_str(0u32))? } catch {
+        e => return ctx.ret_str(e.format()),
+    }
+    if slot == SLOT_STATE_SET {
+        let .Some(_) = take<T>(handle) else { return ctx.ret_str("the node is running a call") }
+        put(handle, move next)
+    }
+    ctx.ret_bool(true)
+}
+
+/// The answer of a class that does not derive `std.Json`.
+pub fn state_unsupported(ctx: bloodot.CallCtx) needs { bloodot.Raw } { ctx.ret_bool(false) }
 
 /// Reports a lifecycle call that re-entered a node already running a Blood call.
 pub fn finish_hook(ran: bool, class_name: str) needs { bloodot.Raw } {

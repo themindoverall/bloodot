@@ -101,6 +101,28 @@ uint64_t bloodot_instance_object(uint64_t inst_ptr);
 uint64_t bloodot_instance_state_box(uint64_t inst_ptr);
 void bloodot_instance_set_state_box(uint64_t inst_ptr, uint64_t state_box);
 
+/*
+ * Host seam, for a package that watches or inspects a running library, as the dev bridge does.
+ * Nothing in this package calls it. Objects and variants are Godot's own pointers.
+ */
+typedef struct {
+    void (*trapped)(void *object, const char *class_name, const char *call, uint32_t slot, int32_t code, const char *message);
+    /* args[0] is the signal's name. */
+    void (*emitted)(void *object, const void *const *args, uint32_t arg_count);
+} BloodotObserver;
+
+void bloodot_observe(const BloodotObserver *observer);
+void *bloodot_proc_address(const char *name);
+void *bloodot_library(void);
+/* Dispatches a slot that belongs to no instance. Returns 0 if it trapped. */
+uint8_t bloodot_enter_class(uint32_t class_id, uint32_t slot);
+/* Walks the live instances: 0 gives the first, and the last gives 0. */
+uint64_t bloodot_instance_next(uint64_t inst_ptr);
+const char *bloodot_instance_class(uint64_t inst_ptr);
+uint8_t bloodot_instance_disabled(uint64_t inst_ptr);
+/* Runs a BLOODOT_SLOT_STATE_* slot. `ret` is an initialized variant. Returns 0 if it trapped. */
+uint8_t bloodot_instance_state(uint64_t inst_ptr, uint32_t slot, const void *arg, void *ret);
+
 /* Method call context: argument readers */
 uint32_t bloodot_arg_count(uint64_t ctx_ptr);
 int32_t bloodot_arg_type(uint64_t ctx_ptr, uint32_t idx);
