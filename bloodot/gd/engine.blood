@@ -204,6 +204,9 @@ pub fn handle<T: Class>(obj: bloodot.ObjectPtr) -> T needs { bloodot.Ptrcall } {
     typed(Obj { id: bloodot.Ptrcall.object_id(obj.raw), ptr: obj.raw })
 }
 
+/// A node of the game's own class `T`, to read and change its state: see [[bloodot.Peer]].
+pub fn peer<T, F: Class>(node: F) -> bloodot.Peer<T> { bloodot.Peer.of(Class.obj(node).id) }
+
 // -------- ownership --------
 
 /// A strong reference to a `RefCounted` object. Release it, or share it and release both.

@@ -81,6 +81,9 @@ priv fn hooks() -> Vec<Hook> {
         Hook { name: "process", slot: "SLOT_PROCESS" },
         Hook { name: "physics_process", slot: "SLOT_PHYSICS_PROCESS" },
         Hook { name: "exit_tree", slot: "SLOT_EXIT_TREE" },
+        Hook { name: "input", slot: "SLOT_INPUT" },
+        Hook { name: "unhandled_input", slot: "SLOT_UNHANDLED_INPUT" },
+        Hook { name: "draw", slot: "SLOT_DRAW" },
     ]
 }
 
@@ -90,6 +93,9 @@ priv fn presenter(tick: str) -> str {
     if tick == "physics_process" { return "present_physics" }
     ""
 }
+
+/// Whether a hook receives the `gd.InputEvent`.
+priv fn takes_event(hook: str) -> bool { hook == "input" || hook == "unhandled_input" }
 
 /// Splits `a.b.Prefix_for_Name` into (`a.b`, `Name`); `None` for any other name.
 priv fn companion(name: str, prefix: str) -> Option<(str, str)> {
@@ -294,6 +300,13 @@ priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo, bridge: bool)
         ", me: bloodot.Me<${c.handle}, ${c.signals.clone() ?? "bloodot.NoSignals"}>"
     }
     if c.handle != "" { out.push_str("    let me = bloodot.Me.of(inst.object(), gd.handle<${c.handle}>(inst.object()))\n") }
+    let input = false
+    for h in c.hooks { if takes_event(h) { input = true } }
+    if input {
+        out.push_str("    if bloodot.glue.is_input_slot(slot) {\n")
+        out.push_str("        let event = gd.handle<gd.InputEvent>(ctx.event())\n")
+        out.push_str("        return bloodot.glue.finish_hook(input_${id}(slot, handle${me}, event), \"${c.path}\")\n    }\n")
+    }
     out.push_str("    if slot < bloodot.glue.SLOT_METHOD {\n")
     out.push_str("        bloodot.glue.finish_hook(hook_${id}(slot, handle${me}, delta), \"${c.path}\")\n")
     out.push_str("    } else {\n")
@@ -304,9 +317,19 @@ priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo, bridge: bool)
     out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return false }\n")
     out.push_str("    match slot {\n")
     for h in hooks() {
-        if has(c.hooks, h.name) { hook_arm(mut out, c, h) }
+        if has(c.hooks, h.name) && !takes_event(h.name) { hook_arm(mut out, c, h) }
     }
     out.push_str("        _ => bloodot.glue.put(handle, move s),\n    }\n    true\n}\n\n")
+
+    if input {
+        out.push_str("priv fn input_${id}(slot: u32, handle: u64${me_param}, event: gd.InputEvent) -> bool needs { bloodot.Scene, gd.Godot } {\n")
+        out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return false }\n")
+        for h in hooks() {
+            if !has(c.hooks, h.name) || !takes_event(h.name) { continue }
+            out.push_str("    if slot == bloodot.glue.${h.slot} { ${c.path}.${h.name}(mut s, me, event) }\n")
+        }
+        out.push_str("    bloodot.glue.put(handle, move s)\n    true\n}\n\n")
+    }
 
     out.push_str("priv fn call_${id}(slot: u32, handle: u64${me_param}, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {\n")
     out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return .None }\n")
@@ -330,7 +353,9 @@ priv fn hook_arm(mut out: std.bytes.Bytes, c: ClassInfo, h: Hook) {
         out.push_str("            ${c.path}.${show}(me, frame)\n")
     } else {
         let delta = if show != "" { ", delta" } else { "" }
-        out.push_str("            ${c.path}.${h.name}(mut s, me${delta})\n")
+        // Drawing shows the state and cannot change it.
+        let state = if h.name == "draw" { "s" } else { "mut s" }
+        out.push_str("            ${c.path}.${h.name}(${state}, me${delta})\n")
         out.push_str("            bloodot.glue.put(handle, move s)\n")
     }
     out.push_str("        },\n")

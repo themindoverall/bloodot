@@ -8,6 +8,12 @@ pub service Scene {
     /// Sends a signal. During a callback it is held until the node's state is committed, and
     /// dropped if the callback traps. Game code calls [[Me.emit]].
     fn emit(from: Sender, signal: Emission)
+    /// The running Godot.
+    fn godot_version() -> GodotVersion
+    /// Lends another node's state to this call: its `std.hot` handle, or 0. Game code calls
+    /// [[Peer.with]].
+    fn borrow(object: u64, class: str) -> u64
+    fn give_back(object: u64)
 }
 
 /// The object a signal comes from. Only glue can name one, so a game cannot invent a pointer.
@@ -16,6 +22,9 @@ pub struct Sender { priv obj: u64 }
 
 pub layer LiveScene: Scene needs { Raw } {
     fn print(msg: str) { Raw.print(msg) }
+    fn godot_version() -> GodotVersion { godot_version() }
+    fn borrow(object: u64, class: str) -> u64 { Raw.borrow(object, class) }
+    fn give_back(object: u64) { Raw.give_back(object) }
 
     fn emit(from: Sender, signal: Emission) {
         let e = Raw.emit_begin(from.obj, signal.name)

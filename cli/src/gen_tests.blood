@@ -82,6 +82,20 @@ test "a presented tick commits state before the engine sees the frame" {
     assert tick < commit && commit < show
 }
 
+test "input hooks receive the event, and drawing cannot change the state" {
+    let source = render("glue", discover("game", defs([
+        "game.a.Class_for_A",
+        "game.a.A.draw | pub fn A.draw(s: A, me: bloodot.Me<gd.Node2D, S>)",
+        "game.a.A.unhandled_input | pub fn A.unhandled_input(mut s: A, me: bloodot.Me<gd.Node2D, S>, event: gd.InputEvent)",
+    ]))?, .None)
+    assert source.contains("[bloodot.glue.SLOT_UNHANDLED_INPUT, bloodot.glue.SLOT_DRAW]")
+    assert source.contains("if slot == bloodot.glue.SLOT_UNHANDLED_INPUT { game.a.A.unhandled_input(mut s, me, event) }")
+    assert source.contains("game.a.A.draw(s, me)")
+    assert !source.contains("SLOT_INPUT {")
+    // A class that takes no input gets no code for it.
+    assert !render("glue", discover("game", spring())?, .None).contains("gd.InputEvent")
+}
+
 test "a class without signals or methods still renders" {
     let source = render("glue", discover("game", defs(["game.a.Class_for_A"]))?, .None)
     assert source.contains("game.a.A.class_spec()")

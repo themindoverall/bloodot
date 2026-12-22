@@ -40,6 +40,11 @@ pub fn Instance.object(inst: Instance) -> ObjectPtr needs { Raw } {
 
 // -------- CallCtx argument & return helpers --------
 
+/// The event of an input hook.
+pub fn CallCtx.event(ctx: CallCtx) -> ObjectPtr needs { Raw } {
+    ObjectPtr { raw: Raw.event_object(ctx.raw) }
+}
+
 pub fn CallCtx.arg_count(ctx: CallCtx) -> u32 needs { Raw } {
     Raw.arg_count(ctx.raw)
 }

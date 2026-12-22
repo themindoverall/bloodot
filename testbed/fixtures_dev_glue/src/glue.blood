@@ -17,14 +17,15 @@ pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f6
         match class_id {
             0u32 => enter_0(slot, inst, ctx, delta),
             1u32 => enter_1(slot, inst, ctx, delta),
+            2u32 => enter_2(slot, inst, ctx, delta),
             bloodot.glue.SYSTEM_CLASS => register(),
             _ => (),
         }
     }
-    if class_id == bloodot.glue.SYSTEM_CLASS || class_id == 2u32 {
+    if class_id == bloodot.glue.SYSTEM_CLASS || class_id == 3u32 {
         provide { bloodot.Raw, bloodot_bridge.Live } {
             if class_id == bloodot.glue.SYSTEM_CLASS {
-                bloodot_bridge.install(2u32)
+                bloodot_bridge.install(3u32)
             } else {
                 bloodot_bridge.enter(slot, BUILD_HASH)
             }
@@ -34,9 +35,18 @@ pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f6
 }
 
 priv fn register() needs { bloodot.Raw } {
-    bloodot.glue.require_base(fixtures.probe.Probe.class_spec(), gd.class_name<gd.Node2D>())
+    bloodot.glue.require_base(fixtures.hub.Hub.class_spec(), gd.class_name<gd.Node2D>())
     bloodot.glue.register(
         0u32,
+        fixtures.hub.Hub.class_spec(),
+        [bloodot.glue.SLOT_INPUT, bloodot.glue.SLOT_UNHANDLED_INPUT, bloodot.glue.SLOT_DRAW],
+        fixtures.hub.Hub.props(),
+        [fixtures.hub.Hub.bump_spec(), fixtures.hub.Hub.bump_twice_spec(), fixtures.hub.Hub.get_seen_spec(), fixtures.hub.Hub.read_self_spec(), fixtures.hub.Hub.trap_in_spec()],
+        fixtures.hub.Signals.signals(),
+    )
+    bloodot.glue.require_base(fixtures.probe.Probe.class_spec(), gd.class_name<gd.Node2D>())
+    bloodot.glue.register(
+        1u32,
         fixtures.probe.Probe.class_spec(),
         [],
         fixtures.probe.Probe.props(),
@@ -45,7 +55,7 @@ priv fn register() needs { bloodot.Raw } {
     )
     bloodot.glue.require_base(fixtures.ticker.Ticker.class_spec(), gd.class_name<gd.Node2D>())
     bloodot.glue.register(
-        1u32,
+        2u32,
         fixtures.ticker.Ticker.class_spec(),
         [bloodot.glue.SLOT_PROCESS, bloodot.glue.SLOT_PHYSICS_PROCESS],
         fixtures.ticker.Ticker.props(),
@@ -54,22 +64,75 @@ priv fn register() needs { bloodot.Raw } {
     )
 }
 
-// -------- fixtures.probe.Probe --------
+// -------- fixtures.hub.Hub --------
 
 priv fn enter_0(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Ptrcall, bloodot.Scene, gd.Godot } {
+    if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<fixtures.hub.Hub>(inst) }
+    if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<fixtures.hub.Hub>(inst) }
+    if bloodot.glue.is_state_slot(slot) { return bloodot.glue.state_unsupported(ctx) }
+    let handle = bloodot.glue.handle(inst)
+    let me = bloodot.Me.of(inst.object(), gd.handle<gd.Node2D>(inst.object()))
+    if bloodot.glue.is_input_slot(slot) {
+        let event = gd.handle<gd.InputEvent>(ctx.event())
+        return bloodot.glue.finish_hook(input_0(slot, handle, me, event), "fixtures.hub.Hub")
+    }
+    if slot < bloodot.glue.SLOT_METHOD {
+        bloodot.glue.finish_hook(hook_0(slot, handle, me, delta), "fixtures.hub.Hub")
+    } else {
+        bloodot.glue.finish_call(ctx, call_0(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.hub.Hub")
+    }
+}
+
+priv fn hook_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.hub.Signals>, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {
+    let .Some(s) = bloodot.glue.take<fixtures.hub.Hub>(handle) else { return false }
+    match slot {
+        bloodot.glue.SLOT_DRAW => {
+            fixtures.hub.Hub.draw(s, me)
+            bloodot.glue.put(handle, move s)
+        },
+        _ => bloodot.glue.put(handle, move s),
+    }
+    true
+}
+
+priv fn input_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.hub.Signals>, event: gd.InputEvent) -> bool needs { bloodot.Scene, gd.Godot } {
+    let .Some(s) = bloodot.glue.take<fixtures.hub.Hub>(handle) else { return false }
+    if slot == bloodot.glue.SLOT_INPUT { fixtures.hub.Hub.input(mut s, me, event) }
+    if slot == bloodot.glue.SLOT_UNHANDLED_INPUT { fixtures.hub.Hub.unhandled_input(mut s, me, event) }
+    bloodot.glue.put(handle, move s)
+    true
+}
+
+priv fn call_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.hub.Signals>, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {
+    let .Some(s) = bloodot.glue.take<fixtures.hub.Hub>(handle) else { return .None }
+    let result = match slot {
+        16u32 => fixtures.hub.Hub.bump_invoke(mut s, me, args),
+        17u32 => fixtures.hub.Hub.bump_twice_invoke(mut s, me, args),
+        18u32 => fixtures.hub.Hub.get_seen_invoke(mut s, args),
+        19u32 => fixtures.hub.Hub.read_self_invoke(mut s, me, args),
+        20u32 => fixtures.hub.Hub.trap_in_invoke(mut s, me, args),
+        _ => bloodot.glue.prop(mut s, slot, args),
+    }
+    bloodot.glue.put(handle, move s)
+    .Some(result)
+}
+
+// -------- fixtures.probe.Probe --------
+
+priv fn enter_1(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Ptrcall, bloodot.Scene, gd.Godot } {
     if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<fixtures.probe.Probe>(inst) }
     if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<fixtures.probe.Probe>(inst) }
     if bloodot.glue.is_state_slot(slot) { return bloodot.glue.state_unsupported(ctx) }
     let handle = bloodot.glue.handle(inst)
     let me = bloodot.Me.of(inst.object(), gd.handle<gd.Node2D>(inst.object()))
     if slot < bloodot.glue.SLOT_METHOD {
-        bloodot.glue.finish_hook(hook_0(slot, handle, me, delta), "fixtures.probe.Probe")
+        bloodot.glue.finish_hook(hook_1(slot, handle, me, delta), "fixtures.probe.Probe")
     } else {
-        bloodot.glue.finish_call(ctx, call_0(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.probe.Probe")
+        bloodot.glue.finish_call(ctx, call_1(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.probe.Probe")
     }
 }
 
-priv fn hook_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.probe.Signals>, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {
+priv fn hook_1(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.probe.Signals>, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {
     let .Some(s) = bloodot.glue.take<fixtures.probe.Probe>(handle) else { return false }
     match slot {
         _ => bloodot.glue.put(handle, move s),
@@ -77,7 +140,7 @@ priv fn hook_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.probe.
     true
 }
 
-priv fn call_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.probe.Signals>, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {
+priv fn call_1(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.probe.Signals>, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {
     let .Some(s) = bloodot.glue.take<fixtures.probe.Probe>(handle) else { return .None }
     let result = match slot {
         16u32 => fixtures.probe.Probe.emit_then_trap_invoke(mut s, me, args),
@@ -92,20 +155,20 @@ priv fn call_0(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.probe.
 
 // -------- fixtures.ticker.Ticker --------
 
-priv fn enter_1(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Ptrcall, bloodot.Scene, gd.Godot } {
+priv fn enter_2(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Ptrcall, bloodot.Scene, gd.Godot } {
     if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<fixtures.ticker.Ticker>(inst) }
     if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<fixtures.ticker.Ticker>(inst) }
     if bloodot.glue.is_state_slot(slot) { return bloodot.glue.state<fixtures.ticker.Ticker>(slot, inst, ctx) }
     let handle = bloodot.glue.handle(inst)
     let me = bloodot.Me.of(inst.object(), gd.handle<gd.Node2D>(inst.object()))
     if slot < bloodot.glue.SLOT_METHOD {
-        bloodot.glue.finish_hook(hook_1(slot, handle, me, delta), "fixtures.ticker.Ticker")
+        bloodot.glue.finish_hook(hook_2(slot, handle, me, delta), "fixtures.ticker.Ticker")
     } else {
-        bloodot.glue.finish_call(ctx, call_1(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.ticker.Ticker")
+        bloodot.glue.finish_call(ctx, call_2(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.ticker.Ticker")
     }
 }
 
-priv fn hook_1(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.ticker.Signals>, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {
+priv fn hook_2(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.ticker.Signals>, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {
     let .Some(s) = bloodot.glue.take<fixtures.ticker.Ticker>(handle) else { return false }
     match slot {
         bloodot.glue.SLOT_PROCESS => {
@@ -121,7 +184,7 @@ priv fn hook_1(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.ticker
     true
 }
 
-priv fn call_1(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.ticker.Signals>, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {
+priv fn call_2(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.ticker.Signals>, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {
     let .Some(s) = bloodot.glue.take<fixtures.ticker.Ticker>(handle) else { return .None }
     let result = match slot {
         16u32 => fixtures.ticker.Ticker.get_ticks_invoke(mut s, args),

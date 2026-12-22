@@ -1,0 +1,71 @@
+/// Reaches other nodes, takes input and draws, for `testbed/godot/verify_runtime.gd`.
+namespace fixtures.hub
+
+@derive(bloodot.Signals)
+pub enum Signals {
+    Drawn { seen: i64 }
+}
+
+@derive(bloodot.Class)
+@bloodot.Class(name: "BloodHub", base: "Node2D")
+pub struct Hub {
+    pub seen: Vec<str> = []
+}
+
+pub fn Hub.input(mut s: Hub, me: bloodot.Me<gd.Node2D, Signals>, event: gd.InputEvent) needs { bloodot.Scene, gd.Godot } {
+    s.seen.push("input ${event.as_text()}")
+}
+
+pub fn Hub.unhandled_input(mut s: Hub, me: bloodot.Me<gd.Node2D, Signals>, event: gd.InputEvent) needs { bloodot.Scene, gd.Godot } {
+    let click: Option<gd.InputEventMouseButton> = gd.cast(event)
+    if click is .Some(c) {
+        let at = c.as_input_event_mouse().get_position()
+        s.seen.push("click ${at.x} ${at.y}")
+    }
+}
+
+pub fn Hub.draw(s: Hub, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    me.node().as_canvas_item().draw_line(bloodot.Vector2.zero(), bloodot.Vector2.new(9.0f32, 9.0f32), bloodot.Color.white(), 1.0, false)
+    me.emit(.Drawn { seen: s.seen.len().to_i64() })
+}
+
+@derive(bloodot.Method)
+pub fn Hub.get_seen(s: Hub) -> str { std.text.join(s.seen, "|") }
+
+priv fn probe_at(me: bloodot.Me<gd.Node2D, Signals>, path: str) -> bloodot.Peer<fixtures.probe.Probe> needs { gd.Godot } {
+    gd.peer(me.node().as_node().get_node_or_null(path) ?? me.node().as_node())
+}
+
+/// Adds to the count of the probe at `path` and returns it, or -1 if there is no such probe.
+@derive(bloodot.Method)
+pub fn Hub.bump(mut s: Hub, me: bloodot.Me<gd.Node2D, Signals>, path: str) -> i64 needs { bloodot.Scene, gd.Godot } {
+    let probe = probe_at(me, path)
+    let bumped = probe.with { mut p =>
+        p.count = p.count + 10
+        p.count
+    }
+    let .Some(count) = bumped else { return -1 }
+    let .Some(copy) = probe.read() else { return -2 }
+    if copy.count == count { count } else { -3 }
+}
+
+/// Reads its own state, which this call already has.
+@derive(bloodot.Method)
+pub fn Hub.read_self(mut s: Hub, me: bloodot.Me<gd.Node2D, Signals>) -> bool needs { bloodot.Scene, gd.Godot } {
+    let own: bloodot.Peer<Hub> = gd.peer(me.node())
+    own.read() is .Some(_)
+}
+
+/// Borrows one probe inside the borrow of the same one.
+@derive(bloodot.Method)
+pub fn Hub.bump_twice(mut s: Hub, me: bloodot.Me<gd.Node2D, Signals>, path: str) -> bool needs { bloodot.Scene, gd.Godot } {
+    let probe = probe_at(me, path)
+    let inner = probe.with { mut p => probe.with { mut q => q.count = 1000 } is .Some(_) }
+    inner == .Some(false)
+}
+
+@derive(bloodot.Method)
+pub fn Hub.trap_in(mut s: Hub, me: bloodot.Me<gd.Node2D, Signals>, path: str) -> i64 needs { bloodot.Scene, gd.Godot } {
+    let n = probe_at(me, path).with { mut p => p.log[s.seen.len() + 99u64].len().to_i64() }
+    n ?? -1
+}

@@ -68,6 +68,42 @@ func run() -> void:
 		n.free()
 	expect(made == 70000, "70,000 nodes created and freed in turn all get state")
 
+	# A node of one Blood class reads and changes the state of another.
+	var hub: Node2D = ClassDB.instantiate("BloodHub")
+	var drawn: Array = []
+	hub.connect("drawn", func(seen: int): drawn.append(seen))
+	root.add_child(hub)
+	var other := new_probe()
+	other.name = "Other"
+	expect(hub.call("bump", "../Other") == 10 and other.call("get_count") == 10, "a peer's state can be changed and read")
+	expect(hub.call("bump", "../Nobody") == -1, "a node of another class is no peer")
+	expect(hub.call("bump", "/root") == -1, "a node that is not Blood's is no peer")
+	expect(hub.call("read_self") == false, "a node cannot borrow the state its own call has")
+	expect(hub.call("bump_twice", "../Other") and hub.call("bump", "../Other") == 20, "a state is lent once at a time")
+
+	# Input and drawing.
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = Vector2(12, 34)
+	root.push_input(click)
+	var seen: String = hub.call("get_seen")
+	expect(seen.begins_with("input Left Mouse Button") and seen.ends_with("|click 12.0 34.0"), "input hooks receive the event: " + seen)
+	await process_frame
+	await process_frame
+	expect(drawn.size() == 1, "draw runs once")
+	hub.queue_redraw()
+	await process_frame
+	await process_frame
+	expect(drawn.size() == 2 and drawn[1] == 2, "draw runs again when asked, with the state of now")
+
+	# A trap while a peer is borrowed loses its state, so both nodes stop.
+	expect(hub.call("trap_in", "../Other") == null and hub.call("get_seen") == null, "a trap in a peer disables the caller")
+	expect(other.call("get_count") == null, "a trap in a peer disables the peer")
+	expect(a.call("get_count") == 2, "a trap in a peer leaves other nodes alone")
+	other.free()
+	hub.free()
+
 	a.free()
 	print("=== RUNTIME TESTS %s ===" % ("PASSED" if failures == 0 else "FAILED (%d)" % failures))
 	quit(0 if failures == 0 else 1)

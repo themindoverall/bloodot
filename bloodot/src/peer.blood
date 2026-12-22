@@ -1,0 +1,47 @@
+namespace bloodot
+
+/// Another node, of the game's own class `T`. Get one with `gd.peer(node)`. It does not keep the
+/// node alive.
+///
+/// It reaches the node's state directly, so calls are checked by the compiler and pass through no
+/// Godot values. `None` means the node is gone, is not a `T`, was disabled by a trap, or is in the
+/// middle of a call, as the calling node itself always is.
+@derive(Copy)
+pub struct Peer<T> { priv object: u64 }
+
+/// Used by `gd.peer`. Any number is safe: it is looked up, and the class compared, at each use.
+pub fn Peer.of<T>(object: u64) -> Peer<T> { Peer { object } }
+
+/// Runs `body` on the node's state. If it traps, both nodes are disabled.
+///
+///     let speed = orbiter.with { mut o => o.boost(1.25) }
+pub fn Peer.with<T: Class + std.Storable, R>(p: Peer<T>, body: |mut T| -> R from { body }) -> Option<R> needs { Scene } {
+    let .Some((handle, state)) = p.take() else { return .None }
+    let result = body(mut state)
+    p.put(handle, move state)
+    .Some(move result)
+}
+
+/// A copy of the node's state as it is now.
+pub fn Peer.read<T: Class + std.Storable + std.Clone>(p: Peer<T>) -> Option<T> needs { Scene } {
+    let .Some((handle, state)) = p.take() else { return .None }
+    let copy = state.clone()
+    p.put(handle, move state)
+    .Some(move copy)
+}
+
+priv fn Peer.take<T: Class + std.Storable>(p: Peer<T>) -> Option<(u64, T)> needs { Scene } {
+    let spec: ClassSpec = Class.class_spec<T>()
+    let handle = Scene.borrow(p.object, spec.name)
+    if handle == 0u64 { return .None }
+    let .Some(state) = std.hot.try_box_take<T>(handle) else {
+        Scene.give_back(p.object)
+        return .None
+    }
+    .Some((handle, move state))
+}
+
+priv fn Peer.put<T: Class + std.Storable>(p: Peer<T>, handle: u64, move state: T) needs { Scene } {
+    std.hot.box_put(handle, move state)
+    Scene.give_back(p.object)
+}

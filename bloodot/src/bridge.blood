@@ -50,7 +50,10 @@ pub extern service Raw {
     fn instance_object(inst_ptr: u64) -> u64 = "bloodot_instance_object"
     fn instance_state_box(inst_ptr: u64) -> u64 = "bloodot_instance_state_box"
     fn instance_set_state_box(inst_ptr: u64, state_box: u64) = "bloodot_instance_set_state_box"
+    fn borrow(object_id: u64, class_name: [u8]) -> u64 = "bloodot_borrow"
+    fn give_back(object_id: u64) = "bloodot_give_back"
 
+    fn event_object(ctx_ptr: u64) -> u64 = "bloodot_event_object"
     fn arg_count(ctx_ptr: u64) -> u32 = "bloodot_arg_count"
     fn arg_type(ctx_ptr: u64, idx: u32) -> i32 = "bloodot_arg_type"
     fn arg_bool(ctx_ptr: u64, idx: u32) -> u8 = "bloodot_arg_bool"

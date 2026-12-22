@@ -102,6 +102,14 @@ uint64_t bloodot_instance_state_box(uint64_t inst_ptr);
 void bloodot_instance_set_state_box(uint64_t inst_ptr, uint64_t state_box);
 
 /*
+ * Lends the state of another node of a Blood class to the call in progress, as its box handle.
+ * 0 when the object is gone, is of another class, is disabled, or is already lent. A trap before
+ * bloodot_give_back disables that node.
+ */
+uint64_t bloodot_borrow(uint64_t object_id, const uint8_t *class_name, size_t class_name_len);
+void bloodot_give_back(uint64_t object_id);
+
+/*
  * Host seam, for a package that watches or inspects a running library, as the dev bridge does.
  * Objects and variants are Godot's own pointers.
  */
@@ -126,6 +134,8 @@ uint8_t bloodot_instance_state(uint64_t inst_ptr, uint32_t slot, const void *arg
 
 /* Method call context: argument readers */
 uint32_t bloodot_arg_count(uint64_t ctx_ptr);
+/* The InputEvent of an input slot; 0 in any other. */
+uint64_t bloodot_event_object(uint64_t ctx_ptr);
 int32_t bloodot_arg_type(uint64_t ctx_ptr, uint32_t idx);
 uint8_t bloodot_arg_bool(uint64_t ctx_ptr, uint32_t idx);
 int64_t bloodot_arg_i64(uint64_t ctx_ptr, uint32_t idx);

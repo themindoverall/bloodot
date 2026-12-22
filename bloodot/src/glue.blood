@@ -13,6 +13,9 @@ pub const SLOT_EXIT_TREE: u32 = 6u32
 pub const SLOT_STATE_GET: u32 = 7u32
 pub const SLOT_STATE_CHECK: u32 = 8u32
 pub const SLOT_STATE_SET: u32 = 9u32
+pub const SLOT_INPUT: u32 = 10u32
+pub const SLOT_UNHANDLED_INPUT: u32 = 11u32
+pub const SLOT_DRAW: u32 = 12u32
 /// Method `i` is slot `SLOT_METHOD + i`.
 pub const SLOT_METHOD: u32 = 16u32
 /// Exported field `i` is read by slot `SLOT_PROP + 2i` and written by the next one.
@@ -50,6 +53,8 @@ pub fn take<T: std.Storable>(handle: u64) -> Option<T> { std.hot.try_box_take<T>
 
 /// Commits the state after a call.
 pub fn put<T: std.Storable>(handle: u64, move state: T) { std.hot.box_put(handle, move state) }
+
+pub fn is_input_slot(slot: u32) -> bool { slot == SLOT_INPUT || slot == SLOT_UNHANDLED_INPUT }
 
 // -------- state as JSON, for dev glue --------
 
