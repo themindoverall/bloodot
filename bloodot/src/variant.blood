@@ -1,0 +1,127 @@
+namespace bloodot
+
+/// An owned Godot value at a dynamic boundary: method arguments, returns, properties and signals.
+pub enum Variant {
+    Nil
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { value: f64 }
+    Str { value: str }
+    Vector2 { value: Vector2 }
+    Vector3 { value: Vector3 }
+    Color { value: Color }
+}
+
+pub fn Variant.type_name(v: Variant) -> str {
+    match v {
+        .Nil => "Nil",
+        .Bool { .. } => "bool",
+        .Int { .. } => "int",
+        .Float { .. } => "float",
+        .Str { .. } => "String",
+        .Vector2 { .. } => "Vector2",
+        .Vector3 { .. } => "Vector3",
+        .Color { .. } => "Color",
+    }
+}
+
+/// A Blood type that can cross into Godot. Derived properties, methods and signals accept only
+/// types that implement it, so an unsupported field or parameter is a compile error.
+///
+/// `from_variant` answers `None` when `v` holds something else or the number does not fit.
+pub trait GodotType {
+    fn variant_type() -> VariantType
+    fn to_variant(v: Self) -> Variant
+    fn from_variant(v: Variant) -> Option<Self>
+}
+
+impl GodotType for bool {
+    fn variant_type() -> VariantType { .Bool }
+    fn to_variant(v: Self) -> Variant { .Bool { value: v } }
+    fn from_variant(v: Variant) -> Option<bool> {
+        match v {
+            .Bool { value } => .Some(value),
+            .Int { value } => .Some(value != 0),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for i64 {
+    fn variant_type() -> VariantType { .Int }
+    fn to_variant(v: Self) -> Variant { .Int { value: v } }
+    fn from_variant(v: Variant) -> Option<i64> {
+        match v {
+            .Int { value } => .Some(value),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for f64 {
+    fn variant_type() -> VariantType { .Float }
+    fn to_variant(v: Self) -> Variant { .Float { value: v } }
+    fn from_variant(v: Variant) -> Option<f64> {
+        match v {
+            .Float { value } => .Some(value),
+            .Int { value } => .Some(value.to_f64()),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for f32 {
+    fn variant_type() -> VariantType { .Float }
+    fn to_variant(v: Self) -> Variant { .Float { value: v.to_f64() } }
+    fn from_variant(v: Variant) -> Option<f32> {
+        match v {
+            .Float { value } => .Some(value.to_f32()),
+            .Int { value } => .Some(value.to_f64().to_f32()),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for str {
+    fn variant_type() -> VariantType { .String }
+    fn to_variant(v: Self) -> Variant { .Str { value: v.clone() } }
+    fn from_variant(v: Variant) -> Option<str> {
+        match v {
+            .Str { value } => .Some(value.clone()),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for Vector2 {
+    fn variant_type() -> VariantType { .Vector2 }
+    fn to_variant(v: Self) -> Variant { .Vector2 { value: v } }
+    fn from_variant(v: Variant) -> Option<Vector2> {
+        match v {
+            .Vector2 { value } => .Some(value),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for Vector3 {
+    fn variant_type() -> VariantType { .Vector3 }
+    fn to_variant(v: Self) -> Variant { .Vector3 { value: v } }
+    fn from_variant(v: Variant) -> Option<Vector3> {
+        match v {
+            .Vector3 { value } => .Some(value),
+            _ => .None,
+        }
+    }
+}
+
+impl GodotType for Color {
+    fn variant_type() -> VariantType { .Color }
+    fn to_variant(v: Self) -> Variant { .Color { value: v } }
+    fn from_variant(v: Variant) -> Option<Color> {
+        match v {
+            .Color { value } => .Some(value),
+            _ => .None,
+        }
+    }
+}

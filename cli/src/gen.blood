@@ -1,0 +1,250 @@
+/// `bloodot gen`: finds the Godot classes in a game package and writes the glue package's only
+/// source file. Reads definition names from `blood --json map`, never signature text.
+namespace bloodot_cli.gen
+
+/// One `@derive(bloodot.Class)` struct and what hangs off it.
+@derive(std.Eq, std.Show)
+pub struct ClassInfo {
+    /// Full path of the struct: `game.spring.Spring`.
+    pub path: str
+    /// Full path of the namespace's `@derive(bloodot.Signals)` enum.
+    pub signals: Option<str>
+    /// Lifecycle functions present, by short name (`ready`, `present_physics`, ..).
+    pub hooks: Vec<str>
+    /// `@derive(bloodot.Method)` functions, by short name, sorted.
+    pub methods: Vec<str>
+}
+
+@derive(std.Eq, std.Show)
+pub enum GenError {
+    NoClasses { package: str }
+    /// Blood reserves `Method_for_<name>` once per namespace (ADR-004).
+    SharedNamespace { namespace_name: str, first: str, second: str }
+    ManySignals { namespace_name: str }
+    /// `present` shows the frame `process` returns, so it cannot stand alone.
+    PresentWithoutTick { class: str, present: str, tick: str }
+}
+
+pub fn GenError.code(e: GenError) -> str {
+    match e {
+        .NoClasses { .. } => "no_classes",
+        .SharedNamespace { .. } => "shared_namespace",
+        .ManySignals { .. } => "many_signals",
+        .PresentWithoutTick { .. } => "present_without_tick",
+    }
+}
+
+pub fn GenError.message(e: GenError) -> str {
+    match e {
+        .NoClasses { package } => "package `${package}` has no `@derive(bloodot.Class)` struct",
+        .SharedNamespace { namespace_name, first, second } =>
+            "`${first}` and `${second}` are both Godot classes in namespace `${namespace_name}`: give each its own namespace",
+        .ManySignals { namespace_name } =>
+            "namespace `${namespace_name}` has more than one `@derive(bloodot.Signals)` enum: keep one per class",
+        .PresentWithoutTick { class, present, tick } => "`${class}.${present}` needs `${class}.${tick}` to return its frame",
+    }
+}
+
+priv struct Hook { name: str, slot: str }
+
+priv fn hooks() -> Vec<Hook> {
+    [
+        Hook { name: "enter_tree", slot: "SLOT_ENTER_TREE" },
+        Hook { name: "ready", slot: "SLOT_READY" },
+        Hook { name: "process", slot: "SLOT_PROCESS" },
+        Hook { name: "physics_process", slot: "SLOT_PHYSICS_PROCESS" },
+        Hook { name: "exit_tree", slot: "SLOT_EXIT_TREE" },
+    ]
+}
+
+/// The function that shows the frame `tick` returns, or `""` for a hook that is not a tick.
+priv fn presenter(tick: str) -> str {
+    if tick == "process" { return "present" }
+    if tick == "physics_process" { return "present_physics" }
+    ""
+}
+
+/// Splits `a.b.Prefix_for_Name` into (`a.b`, `Name`); `None` for any other name.
+priv fn companion(name: str, prefix: str) -> Option<(str, str)> {
+    let marker = ".${prefix}_for_"
+    let at = try { name.find(marker)? } catch { std.NotFound => return .None }
+    .Some((name[0u64..at].clone(), name[at + marker.len()..name.len()].clone()))
+}
+
+/// Finds the classes among a package's definition names, sorted by path.
+pub fn discover(package: str, names: [str]) -> Vec<ClassInfo> fails { GenError } {
+    let sorted: Vec<str> = [n.clone() for n in names]
+    sorted.sort()
+    let known: Set<str> = Set.new()
+    for n in sorted { let _ = known.insert(n.clone()) }
+
+    let signals: Map<str, str> = Map.new()
+    for n in sorted {
+        if companion(n, "Signals") is .Some((ns, ty)) {
+            if signals.contains(ns) { fail GenError.ManySignals { namespace_name: ns } }
+            signals.insert(ns.clone(), "${ns}.${ty}")
+        }
+    }
+
+    let classes: Vec<ClassInfo> = []
+    let owners: Map<str, str> = Map.new()
+    for n in sorted {
+        if companion(n, "Class") is .Some((ns, ty)) {
+            let path = "${ns}.${ty}"
+            if owners.get_cloned(ns) is .Some(first) {
+                fail GenError.SharedNamespace { namespace_name: ns, first, second: path }
+            }
+            owners.insert(ns.clone(), path.clone())
+            classes.push(class_info(path, signals.get_cloned(ns), sorted, known)?)
+        }
+    }
+    if classes.len() == 0 { fail GenError.NoClasses { package: package.clone() } }
+    classes
+}
+
+priv fn class_info(
+    path: str, signals: Option<str>, sorted: [str], known: Set<str>,
+) -> ClassInfo fails { GenError } {
+    let present: Vec<str> = []
+    for h in hooks() {
+        let tick = known.contains("${path}.${h.name}")
+        if tick { present.push(h.name.clone()) }
+        let show = presenter(h.name)
+        if show != "" && known.contains("${path}.${show}") {
+            if !tick { fail GenError.PresentWithoutTick { class: path.clone(), present: show, tick: h.name.clone() } }
+            present.push(show)
+        }
+    }
+    let prefix = "${path}."
+    let methods: Vec<str> = []
+    for n in sorted {
+        if !n.starts_with(prefix) || !n.ends_with("_invoke") { continue }
+        let short = n[prefix.len()..n.len() - 7u64].clone()
+        // Only a derived method has the matching spec beside it.
+        if known.contains("${path}.${short}_spec") { methods.push(short) }
+    }
+    ClassInfo { path: path.clone(), signals: signals.clone(), hooks: present, methods }
+}
+
+// -------- rendering --------
+
+/// A glue package is named after its folder: `testbed/fixtures_glue` holds `fixtures_glue`.
+pub fn package_name(dir: str) -> str {
+    let name = ""
+    for part in dir.split("/") { if part != "" { name = part.clone() } }
+    name
+}
+
+/// The glue package's source: two exports, and for each class one function that may touch C and
+/// two that run game code holding only `bloodot.Scene`.
+pub fn render(glue: str, classes: [ClassInfo]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("// Generated by `bloodot gen`. Do not edit: change the game package and run it again.\n")
+    out.push_str("namespace ${glue}\n\n")
+    out.push_str("""
+@export("bloodot_init")
+pub fn init(get_proc_addr: u64, library: u64, init_out: u64) -> u8 {
+    provide { bloodot.Raw } { bloodot.bootstrap(get_proc_addr, library, init_out, .Scene) }
+}
+
+@export("bloodot_dispatch")
+pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f64) -> u32 {
+    let inst = bloodot.Instance { raw: inst_raw }
+    let ctx = bloodot.CallCtx { raw: ctx_raw }
+    provide { bloodot.Raw, bloodot.LiveScene } {
+        match class_id {
+
+""")
+    for i in 0u64..classes.len() {
+        out.push_str("            ${i}u32 => enter_${i}(slot, inst, ctx, delta),\n")
+    }
+    out.push_str("            bloodot.glue.SYSTEM_CLASS => register(),\n            _ => (),\n        }\n    }\n")
+    out.push_str("    bloodot.glue.DISPATCH_OK\n}\n\n")
+
+    out.push_str("priv fn register() needs { bloodot.Raw } {\n")
+    for i in 0u64..classes.len() { register_call(mut out, i, classes[i]) }
+    out.push_str("}\n")
+    for i in 0u64..classes.len() { class_fns(mut out, i, classes[i]) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn register_call(mut out: std.bytes.Bytes, id: u64, c: ClassInfo) {
+    let slots = ["bloodot.glue.${h.slot}" for h in hooks() if has(c.hooks, h.name)]
+    let specs = ["${c.path}.${m}_spec()" for m in c.methods]
+    out.push_str("    bloodot.glue.register(\n        ${id}u32,\n")
+    out.push_str("        ${c.path}.class_spec(),\n")
+    out.push_str("        [${std.text.join(slots, ", ")}],\n")
+    out.push_str("        ${c.path}.props(),\n")
+    out.push_str("        [${std.text.join(specs, ", ")}],\n")
+    let signals = match c.signals { .Some(s) => "${s}.signals()", .None => "[]" }
+    out.push_str("        ${signals},\n    )\n")
+}
+
+priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo) {
+    out.push_str("\n// -------- ${c.path} --------\n\n")
+    out.push_str("priv fn enter_${id}(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Scene } {\n")
+    out.push_str("    if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<${c.path}>(inst) }\n")
+    out.push_str("    if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<${c.path}>(inst) }\n")
+    out.push_str("    let handle = bloodot.glue.handle(inst)\n")
+    out.push_str("    if slot < bloodot.glue.SLOT_METHOD {\n")
+    out.push_str("        bloodot.glue.finish_hook(hook_${id}(slot, handle, inst.object(), delta), \"${c.path}\")\n")
+    out.push_str("    } else {\n")
+    out.push_str("        bloodot.glue.finish_call(ctx, call_${id}(slot, handle, inst.object(), bloodot.glue.args(ctx)), \"${c.path}\")\n")
+    out.push_str("    }\n}\n\n")
+
+    out.push_str("priv fn hook_${id}(slot: u32, handle: u64, obj: bloodot.ObjectPtr, delta: f64) -> bool needs { bloodot.Scene } {\n")
+    out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return false }\n")
+    out.push_str("    match slot {\n")
+    for h in hooks() {
+        if has(c.hooks, h.name) { hook_arm(mut out, c, h) }
+    }
+    out.push_str("        _ => bloodot.glue.put(handle, move s),\n    }\n    true\n}\n\n")
+
+    out.push_str("priv fn call_${id}(slot: u32, handle: u64, obj: bloodot.ObjectPtr, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene } {\n")
+    out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return .None }\n")
+    out.push_str("    let result = match slot {\n")
+    for i in 0u64..c.methods.len() {
+        out.push_str("        ${16u64 + i}u32 => ${c.path}.${c.methods[i]}_invoke(mut s, obj, args),\n")
+    }
+    out.push_str("        _ => bloodot.glue.prop(mut s, slot, args),\n    }\n")
+    out.push_str("    bloodot.glue.put(handle, move s)\n    .Some(result)\n}\n")
+}
+
+/// A tick with a presenter commits the state before showing the frame, so whatever the engine
+/// calls back into while showing it finds the node free.
+priv fn hook_arm(mut out: std.bytes.Bytes, c: ClassInfo, h: Hook) {
+    let show = presenter(h.name)
+    out.push_str("        bloodot.glue.${h.slot} => {\n")
+    if show != "" && has(c.hooks, show) {
+        out.push_str("            let frame = ${c.path}.${h.name}(mut s, delta)\n")
+        out.push_str("            bloodot.glue.put(handle, move s)\n")
+        out.push_str("            ${c.path}.${show}(bloodot.Me.of(obj), frame)\n")
+    } else {
+        let delta = if show != "" { ", delta" } else { "" }
+        out.push_str("            ${c.path}.${h.name}(mut s, bloodot.Me.of(obj)${delta})\n")
+        out.push_str("            bloodot.glue.put(handle, move s)\n")
+    }
+    out.push_str("        },\n")
+}
+
+priv fn has(xs: [str], x: str) -> bool {
+    for y in xs { if x == y { return true } }
+    false
+}
+
+/// The glue package's manifest.
+pub fn manifest(glue: str, game: str) -> str {
+    """
+// Generated by `bloodot gen`. Do not edit.
+Package {
+    name: "${glue}"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodot", allow_ffi: true }
+        Dep { name: "${game}", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["bloodot_*"] }
+}
+
+"""
+}

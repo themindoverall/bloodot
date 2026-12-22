@@ -1,0 +1,405 @@
+namespace bloodot
+
+pub struct ClassAttrs {
+    /// Godot class name; required on the struct.
+    pub name: str = ""
+    /// Godot base class.
+    pub base: str = "Node"
+    /// On a field: show it in the Inspector as a property.
+    pub export: bool = false
+    /// On an exported field: `range:min,max,step`, `enum:A,B` or `flags:A,B`.
+    pub hint: str = ""
+}
+
+/// Makes a struct a Godot class. Every field needs a default, which is the state a new node
+/// starts with; only fields marked `@bloodot.Class(export)` are visible to Godot.
+@deriver(
+    derive_class,
+    attrs: ClassAttrs,
+    uses: [ClassSpec, PropSpec, GodotType, Variant, VariantType, std.Option],
+)
+pub trait Class {
+    fn class_spec() -> ClassSpec
+    fn initial() -> Self
+    fn props() -> Vec<PropSpec>
+    fn get_prop(s: Self, index: u64) -> Variant
+    /// Answers `false`, leaving `s` alone, when `v` does not convert to the field's type.
+    fn set_prop(mut s: Self, index: u64, v: Variant) -> bool
+}
+
+/// Outgoing signals: one variant per signal, whose snake_case name Godot sees.
+@deriver(derive_signals, uses: [SignalSpec, Param, Emission, GodotType, Variant, VariantType])
+pub trait Signals {
+    fn signals() -> Vec<SignalSpec>
+    fn emission(s: Self) -> Emission
+}
+
+/// A class that declares no signals: `Me<Node2D, NoSignals>`.
+@derive(Signals)
+pub enum NoSignals { None }
+
+pub struct MethodAttrs {
+    /// Makes this method the getter of the named property.
+    pub get: str = ""
+    /// Makes this method the setter of the named property.
+    pub set: str = ""
+}
+
+/// Exposes `fn T.name(s: T, ..)` to Godot. It may take a `bloodot.Me` right after `s` to reach
+/// its node. To back a property, mark the state parameter, since Blood takes no attributes on the
+/// function itself: `fn T.get_hp(@bloodot.Method(get: "hp") s: T) -> i64`. Emits `T.name_spec()` and `T.name_invoke(..)`, which the generated glue calls.
+///
+/// Two methods with the same short name cannot share a namespace, because the compiler reserves
+/// `Method_for_<name>` in it: give each class its own namespace (ADR-004).
+@deriver(
+    derive_method,
+    attrs: MethodAttrs,
+    outputs: ["fn {T}_spec", "fn {T}_invoke"],
+    uses: [MethodSpec, Param, GodotType, Variant, VariantType, ObjectPtr, Me.of, arg],
+)
+pub trait Method {}
+
+/// Reads argument `i` for a derived method. C checks count and types before Blood runs, so a
+/// miss here is a bug in the glue and traps.
+pub fn arg<T: GodotType>(args: [Variant], i: u64) -> T {
+    let found: Option<T> = GodotType.from_variant(args[i])
+    match move found {
+        .Some(v) => v,
+        .None => mismatch(),
+    }
+}
+
+/// Always traps (`requires_violation`); the body never runs.
+priv fn mismatch<T>() -> T requires false { mismatch() }
+
+// -------- shared plan pieces --------
+
+priv fn call(
+    mut b: std.meta.Builder,
+    callee: std.meta.Def,
+    type_args: Vec<std.meta.Ty>,
+    args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call { callee, type_args: type_args.clone(), has_member: false, member: "", args: args.clone() })
+}
+
+/// `<ty as GodotType>.member(args)`.
+priv fn godot_call(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    member: str,
+    args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let callee = std.meta.declared_use(s, "bloodot.GodotType")?
+    std.meta.push_expr(mut b, .Call { callee, type_args: [ty], has_member: true, member: member.clone(), args: args.clone() })
+}
+
+priv fn init(name: str, value: std.meta.Expr) -> std.meta.FieldInit {
+    std.meta.FieldInit { name: name.clone(), value }
+}
+
+priv fn list(mut b: std.meta.Builder, items: Vec<std.meta.Expr>) -> std.meta.Expr {
+    let values: Vec<std.meta.ListItem> = [std.meta.ListItem.Value { expr: e } for e in items]
+    std.meta.push_expr(mut b, .List { items: values, clause: .None })
+}
+
+/// `[Param { name, ty }, ..]` for the given names and types.
+priv fn params_expr(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    names: Vec<str>,
+    types: Vec<std.meta.Ty>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let param_def = std.meta.declared_use(s, "bloodot.Param")?
+    let items: Vec<std.meta.Expr> = []
+    for i in 0..names.len() {
+        let name = std.meta.str_lit(mut b, names[i])
+        let ty = godot_call(mut b, s, types[i], "variant_type", [])?
+        items.push(std.meta.quote_record(mut b, param_def, [init("name", name), init("ty", ty)]))
+    }
+    list(mut b, items)
+}
+
+/// `if index == 0 { e0 } else if index == 1 { e1 } .. else { last }`.
+priv fn by_index(mut b: std.meta.Builder, index: u32, cases: Vec<std.meta.Expr>, last: std.meta.Expr) -> std.meta.Expr {
+    let out = last
+    let i = cases.len()
+    while i > 0 {
+        i = i - 1
+        let p = std.meta.param(mut b, index)
+        let n = std.meta.u64_lit(mut b, i)
+        let cond = std.meta.bin(mut b, .Eq, p, n)
+        out = std.meta.if_expr(mut b, cond, cases[i], out)
+    }
+    out
+}
+
+priv fn impl_fn(name: str, body: std.meta.Expr) -> std.meta.ImplFn {
+    std.meta.ImplFn { name: name.clone(), overflow: .Default, body }
+}
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+// -------- Class --------
+
+@budget(max_steps: 8000000)
+pub fn derive_class(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { class_plan(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let fields = match std.meta.def_info(s, s.target).shape {
+        std.meta.DefShape.Struct { linear: false, fields } => fields,
+        _ => fail refused("", "a Godot class must be a non-linear struct"),
+    }
+    let attrs = std.meta.def_attrs(s, s.target)
+    let class_name = std.meta.attr_str(attrs, "name", "")?
+    if class_name == "" {
+        fail refused("", "name the Godot class: @bloodot.Class(name: \"MyNode\", base: \"Node2D\")")
+    }
+    let base = std.meta.attr_str(attrs, "base", "Node")?
+
+    let b = std.meta.builder(s)
+    let class_def = std.meta.declared_use(s, "bloodot.ClassSpec")?
+    let prop_def = std.meta.declared_use(s, "bloodot.PropSpec")?
+    let variant_def = std.meta.declared_use(s, "bloodot.Variant")?
+    let option_def = std.meta.declared_use(s, "std.Option")?
+
+    let name_e = std.meta.str_lit(mut b, class_name)
+    let base_e = std.meta.str_lit(mut b, base)
+    let spec = std.meta.quote_record(mut b, class_def, [init("name", name_e), init("base", base_e)])
+    let initial = std.meta.quote_record(mut b, s.target, [])
+
+    let props: Vec<std.meta.Expr> = []
+    let gets: Vec<std.meta.Expr> = []
+    let sets: Vec<std.meta.Expr> = []
+    for f in fields {
+        if f.default is std.meta.Default.Required {
+            fail refused(f.name, "a Godot class field needs a default: Godot creates nodes without arguments")
+        }
+        let hint = std.meta.attr_str(f.attrs, "hint", "")?
+        if !std.meta.attr_bool(f.attrs, "export")? {
+            if hint != "" { fail refused(f.name, "`hint` only applies to a field with `export`") }
+            continue
+        }
+        if parse_hint(hint) is .None {
+            fail refused(f.name, "unknown hint `${hint}`: use `range:`, `enum:` or `flags:`")
+        }
+
+        let pname = std.meta.str_lit(mut b, f.name)
+        let pty = godot_call(mut b, s, f.ty, "variant_type", [])?
+        let phint = std.meta.str_lit(mut b, hint)
+        props.push(std.meta.quote_record(mut b, prop_def, [init("name", pname), init("ty", pty), init("hint", phint)]))
+
+        let self_get = std.meta.param(mut b, 0)
+        let place_get = std.meta.field_expr(mut b, self_get, f.name)
+        gets.push(godot_call(mut b, s, f.ty, "to_variant", [std.meta.read_arg(place_get)])?)
+
+        let value = std.meta.param(mut b, 2)
+        let parsed = godot_call(mut b, s, f.ty, "from_variant", [std.meta.read_arg(value)])?
+        let self_set = std.meta.param(mut b, 0)
+        let place_set = std.meta.field_expr(mut b, self_set, f.name)
+        let local = std.meta.local(mut b, "converted")
+        let moved = std.meta.push_expr(mut b, .Move { value: local })
+        let assign = std.meta.push_expr(mut b, .Assign { place: place_set, value: moved })
+        let yes = std.meta.bool_lit(mut b, true)
+        let some_body = std.meta.block_tail(mut b, [assign], yes)
+        let bind = std.meta.bind_pat(mut b, "converted")
+        let some_pat = std.meta.push_pat(mut b, .Variant {
+            ty: option_def, variant: "Some", fields: [std.meta.PatField { name: "value", pat: bind }],
+        })
+        let wild = std.meta.wild_pat(mut b)
+        let no = std.meta.bool_lit(mut b, false)
+        let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, some_pat, some_body), std.meta.arm(mut b, wild, no)]
+        sets.push(std.meta.match_expr(mut b, parsed, arms))
+    }
+
+    let nil = std.meta.enum_unit(mut b, variant_def, "Nil")
+    let miss = std.meta.bool_lit(mut b, false)
+    let props_e = list(mut b, props)
+    let get_e = by_index(mut b, 1, gets, nil)
+    let set_e = by_index(mut b, 1, sets, miss)
+    std.meta.emit(b, [
+        impl_fn("class_spec", spec),
+        impl_fn("initial", initial),
+        impl_fn("props", props_e),
+        impl_fn("get_prop", get_e),
+        impl_fn("set_prop", set_e),
+    ])
+}
+
+// -------- Signals --------
+
+@budget(max_steps: 8000000)
+pub fn derive_signals(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { signals_plan(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+priv fn signals_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let variants = match std.meta.def_info(s, s.target).shape {
+        std.meta.DefShape.Enum { linear: false, variants } => variants,
+        _ => fail refused("", "signals must be a non-linear enum with one variant per signal"),
+    }
+    let b = std.meta.builder(s)
+    let signal_def = std.meta.declared_use(s, "bloodot.SignalSpec")?
+    let emission_def = std.meta.declared_use(s, "bloodot.Emission")?
+
+    let specs: Vec<std.meta.Expr> = []
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        if v.positional { fail refused(v.name, "name this signal's arguments: Godot shows them to listeners") }
+        if v.fields.len() > 8 { fail refused(v.name, "a signal takes at most 8 arguments") }
+        let godot_name = std.text.camel_case(v.name, '_')
+
+        let names = [f.name.clone() for f in v.fields]
+        let types = [f.ty for f in v.fields]
+        let params = params_expr(mut b, s, names, types)?
+        let spec_name = std.meta.str_lit(mut b, godot_name)
+        specs.push(std.meta.quote_record(mut b, signal_def, [init("name", spec_name), init("params", params)]))
+
+        let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "v_", v.fields)
+        let args: Vec<std.meta.Expr> = []
+        for f in v.fields {
+            let value = std.meta.local(mut b, "v_${f.name}")
+            args.push(godot_call(mut b, s, f.ty, "to_variant", [std.meta.read_arg(value)])?)
+        }
+        let args_e = list(mut b, args)
+        let emit_name = std.meta.str_lit(mut b, godot_name)
+        let body = std.meta.quote_record(mut b, emission_def, [init("name", emit_name), init("args", args_e)])
+        arms.push(std.meta.arm(mut b, pat, body))
+    }
+    let specs_e = list(mut b, specs)
+    let subject = std.meta.param(mut b, 0)
+    let emission = std.meta.match_expr(mut b, subject, arms)
+    std.meta.emit(b, [impl_fn("signals", specs_e), impl_fn("emission", emission)])
+}
+
+// -------- Method --------
+
+@budget(max_steps: 8000000)
+pub fn derive_method(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { method_plan(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+/// The type arguments `[B, S]` when `ty` is `bloodot.Me<B, S>`.
+priv fn me_args(s: std.meta.Schema, ty: std.meta.Ty) -> Option<Vec<std.meta.Ty>> {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if info.path == "bloodot.Me" { return .Some(args) }
+            if info.generic_path == "bloodot.Me" { return .Some(info.type_args) }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let sig = match std.meta.def_info(s, s.target).shape {
+        std.meta.DefShape.Fn { sig, .. } => sig,
+        _ => fail refused("", "@derive(bloodot.Method) goes on a function"),
+    }
+    if sig.params.len() == 0 {
+        fail refused("", "expose a method of the class: `pub fn MyNode.${sig.name}(mut s: MyNode, ..)`")
+    }
+    if sig.params[0].convention is std.meta.Convention.Move {
+        fail refused(sig.params[0].name, "Godot keeps the node, so a method cannot consume its state: take it by read or `mut`")
+    }
+    if sig.fails.len() > 0 {
+        fail refused("", "Godot cannot receive a Blood failure: handle it here and return a value")
+    }
+    let attrs = sig.params[0].attrs.clone()
+    let get = std.meta.attr_str(attrs, "get", "")?
+    let set = std.meta.attr_str(attrs, "set", "")?
+
+    let b = std.meta.builder(s)
+    let spec_def = std.meta.declared_use(s, "bloodot.MethodSpec")?
+    let variant_def = std.meta.declared_use(s, "bloodot.Variant")?
+    let vt_def = std.meta.declared_use(s, "bloodot.VariantType")?
+    let object_def = std.meta.declared_use(s, "bloodot.ObjectPtr")?
+    let me_of = std.meta.declared_use(s, "bloodot.Me.of")?
+    let arg_def = std.meta.declared_use(s, "bloodot.arg")?
+
+    // invoke(mut s, obj, args): forward each Godot argument, converted, to the target.
+    let self_e = std.meta.param(mut b, 0)
+    let forwarded: Vec<std.meta.CallArg> = [std.meta.CallArg { convention: sig.params[0].convention, value: self_e }]
+    let names: Vec<str> = []
+    let types: Vec<std.meta.Ty> = []
+    for i in 1..sig.params.len() {
+        let p = sig.params[i]
+        if !(p.convention is std.meta.Convention.Read) {
+            fail refused(p.name, "Godot passes arguments by value: drop `mut`/`move`")
+        }
+        if me_args(s, p.ty) is .Some(targs) {
+            if i != 1 { fail refused(p.name, "take `bloodot.Me` right after the state") }
+            let obj = std.meta.param(mut b, 1)
+            let me = call(mut b, me_of, targs, [std.meta.read_arg(obj)])
+            forwarded.push(std.meta.read_arg(me))
+            continue
+        }
+        let args_e = std.meta.param(mut b, 2)
+        let at = std.meta.u64_lit(mut b, names.len())
+        let value = call(mut b, arg_def, [p.ty], [std.meta.read_arg(args_e), std.meta.read_arg(at)])
+        forwarded.push(std.meta.read_arg(value))
+        names.push(p.name.clone())
+        types.push(p.ty)
+    }
+    if names.len() > 8 { fail refused("", "a Godot method takes at most 8 arguments") }
+    let returns_unit = std.meta.ty_node(s, sig.return_type) is std.meta.TyNode.Unit
+    if get != "" && (names.len() != 0 || returns_unit) {
+        fail refused("", "a property getter takes no arguments and returns the value")
+    }
+    if set != "" && names.len() != 1 { fail refused("", "a property setter takes exactly the new value") }
+
+    let result = call(mut b, s.target, [], forwarded)
+    let invoke_body = if returns_unit {
+        let nil = std.meta.enum_unit(mut b, variant_def, "Nil")
+        std.meta.block_tail(mut b, [result], nil)
+    } else {
+        godot_call(mut b, s, sig.return_type, "to_variant", [std.meta.read_arg(result)])?
+    }
+
+    let name_e = std.meta.str_lit(mut b, sig.name)
+    let params_e = params_expr(mut b, s, names, types)?
+    let returns_e = if returns_unit {
+        std.meta.enum_unit(mut b, vt_def, "Nil")
+    } else {
+        godot_call(mut b, s, sig.return_type, "variant_type", [])?
+    }
+    let get_e = std.meta.str_lit(mut b, get)
+    let set_e = std.meta.str_lit(mut b, set)
+    let spec_body = std.meta.quote_record(mut b, spec_def, [
+        init("name", name_e), init("params", params_e), init("returns", returns_e), init("get", get_e), init("set", set_e),
+    ])
+
+    let spec_ty = std.meta.named_ty(mut b, spec_def)
+    let variant_ty = std.meta.named_ty(mut b, variant_def)
+    let object_ty = std.meta.named_ty(mut b, object_def)
+    let args_ty = std.meta.push_ty(mut b, .Slice { elem: variant_ty })
+    let needs: Vec<std.meta.Ty> = []
+    for d in sig.needs { needs.push(std.meta.named_ty(mut b, d)) }
+    let none: Vec<std.meta.Ty> = []
+    std.meta.items(b, [
+        std.meta.Item.Fn {
+            name: "${sig.name}_spec", params: [], return_type: spec_ty, needs: none, overflow: .Default, body: spec_body,
+        },
+        std.meta.Item.Fn {
+            name: "${sig.name}_invoke",
+            params: [
+                std.meta.ParamSig { name: "s", ty: sig.params[0].ty, convention: .Inout, attrs: [], refined: .None },
+                std.meta.ParamSig { name: "obj", ty: object_ty, convention: .Read, attrs: [], refined: .None },
+                std.meta.ParamSig { name: "args", ty: args_ty, convention: .Read, attrs: [], refined: .None },
+            ],
+            return_type: variant_ty, needs, overflow: .Default, body: invoke_body,
+        },
+    ])
+}

@@ -1,0 +1,132 @@
+namespace bloodot
+
+/// Loads the Godot interface and hooks the library's initialization. The generated glue calls it
+/// from `bloodot_init`, Godot's entry symbol.
+pub fn bootstrap(
+    get_proc_addr: u64,
+    library_ptr: u64,
+    init_out_ptr: u64,
+    min_level: InitLevel,
+) -> u8 needs { Raw } {
+    Raw.bootstrap(get_proc_addr, library_ptr, init_out_ptr, min_level.to_i32())
+}
+
+/// Returns the running Godot engine version (major, minor, patch, hex).
+pub fn godot_version() -> GodotVersion needs { Raw } {
+    let ver = GodotVersion { major: 0u32, minor: 0u32, patch: 0u32, hex: 0u32 }
+    Raw.get_godot_version(mut ver)
+    ver
+}
+
+/// Prints a message to Godot's standard output console.
+pub fn print(msg: str) needs { Raw } {
+    Raw.print(msg)
+}
+
+/// Emits a Godot warning with source location metadata.
+pub fn print_warning(msg: str, func: str, file: str, line: i32) needs { Raw } {
+    Raw.print_warning(msg, func, file, line)
+}
+
+/// Emits a Godot error with source location metadata.
+pub fn print_error(msg: str, func: str, file: str, line: i32) needs { Raw } {
+    Raw.print_error(msg, func, file, line)
+}
+
+/// Reads the underlying Godot `Object` pointer for a custom Blood class instance.
+pub fn Instance.object(inst: Instance) -> ObjectPtr needs { Raw } {
+    ObjectPtr { raw: Raw.instance_object(inst.raw) }
+}
+
+// -------- CallCtx argument & return helpers --------
+
+pub fn CallCtx.arg_count(ctx: CallCtx) -> u32 needs { Raw } {
+    Raw.arg_count(ctx.raw)
+}
+
+pub fn CallCtx.arg_type(ctx: CallCtx, idx: u32) -> VariantType needs { Raw } {
+    VariantType.from_i32(Raw.arg_type(ctx.raw, idx))
+}
+
+pub fn CallCtx.arg_bool(ctx: CallCtx, idx: u32) -> bool needs { Raw } {
+    Raw.arg_bool(ctx.raw, idx) != 0u8
+}
+
+pub fn CallCtx.arg_i64(ctx: CallCtx, idx: u32) -> i64 needs { Raw } {
+    Raw.arg_i64(ctx.raw, idx)
+}
+
+pub fn CallCtx.arg_f64(ctx: CallCtx, idx: u32) -> f64 needs { Raw } {
+    Raw.arg_f64(ctx.raw, idx)
+}
+
+pub fn CallCtx.arg_vec2(ctx: CallCtx, idx: u32) -> Vector2 needs { Raw } {
+    let v = Vector2.zero()
+    Raw.arg_vec2(ctx.raw, idx, mut v)
+    v
+}
+
+pub fn CallCtx.arg_vec3(ctx: CallCtx, idx: u32) -> Vector3 needs { Raw } {
+    let v = Vector3.zero()
+    Raw.arg_vec3(ctx.raw, idx, mut v)
+    v
+}
+
+pub fn CallCtx.arg_color(ctx: CallCtx, idx: u32) -> Color needs { Raw } {
+    let c = Color.white()
+    Raw.arg_color(ctx.raw, idx, mut c)
+    c
+}
+
+pub fn CallCtx.arg_object(ctx: CallCtx, idx: u32) -> ObjectPtr needs { Raw } {
+    ObjectPtr { raw: Raw.arg_object(ctx.raw, idx) }
+}
+
+pub fn CallCtx.arg_str(ctx: CallCtx, idx: u32) -> str needs { Raw } {
+    let probe = std.bytes.Bytes.new()
+    let probe_slice = probe.slice_mut(0u64, 0u64)
+    let needed = Raw.arg_string(ctx.raw, idx, mut probe_slice)
+    if needed == 0u64 {
+        return ""
+    }
+    let buf = std.bytes.Bytes.zeroed(needed)
+    let out_slice = buf.slice_mut(0u64, needed)
+    let _ = Raw.arg_string(ctx.raw, idx, mut out_slice)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+pub fn CallCtx.ret_nil(ctx: CallCtx) needs { Raw } {
+    Raw.ret_nil(ctx.raw)
+}
+
+pub fn CallCtx.ret_bool(ctx: CallCtx, v: bool) needs { Raw } {
+    Raw.ret_bool(ctx.raw, if v { 1u8 } else { 0u8 })
+}
+
+pub fn CallCtx.ret_i64(ctx: CallCtx, v: i64) needs { Raw } {
+    Raw.ret_i64(ctx.raw, v)
+}
+
+pub fn CallCtx.ret_f64(ctx: CallCtx, v: f64) needs { Raw } {
+    Raw.ret_f64(ctx.raw, v)
+}
+
+pub fn CallCtx.ret_vec2(ctx: CallCtx, v: Vector2) needs { Raw } {
+    Raw.ret_vec2(ctx.raw, v.x, v.y)
+}
+
+pub fn CallCtx.ret_vec3(ctx: CallCtx, v: Vector3) needs { Raw } {
+    Raw.ret_vec3(ctx.raw, v.x, v.y, v.z)
+}
+
+pub fn CallCtx.ret_color(ctx: CallCtx, c: Color) needs { Raw } {
+    Raw.ret_color(ctx.raw, c.r, c.g, c.b, c.a)
+}
+
+pub fn CallCtx.ret_object(ctx: CallCtx, obj: ObjectPtr) needs { Raw } {
+    Raw.ret_object(ctx.raw, obj.raw)
+}
+
+pub fn CallCtx.ret_str(ctx: CallCtx, s: str) needs { Raw } {
+    Raw.ret_string(ctx.raw, s)
+}

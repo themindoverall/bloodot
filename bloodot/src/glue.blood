@@ -1,0 +1,195 @@
+/// Support for the generated glue package. Game code never calls these.
+namespace bloodot.glue
+
+/// Slot numbers, mirrored by `BLOODOT_SLOT_*` in `csrc/bloodot_c.c`.
+pub const SLOT_CREATE: u32 = 0u32
+pub const SLOT_FREE: u32 = 1u32
+pub const SLOT_ENTER_TREE: u32 = 2u32
+pub const SLOT_READY: u32 = 3u32
+pub const SLOT_PROCESS: u32 = 4u32
+pub const SLOT_PHYSICS_PROCESS: u32 = 5u32
+pub const SLOT_EXIT_TREE: u32 = 6u32
+/// Method `i` is slot `SLOT_METHOD + i`.
+pub const SLOT_METHOD: u32 = 16u32
+/// Exported field `i` is read by slot `SLOT_PROP + 2i` and written by the next one.
+pub const SLOT_PROP: u32 = 65536u32
+
+/// The class id C passes when it asks glue to register its classes.
+pub const SYSTEM_CLASS: u32 = 4294967295u32
+
+/// What `bloodot_dispatch` returns on completion; a trap yields 0.
+pub const DISPATCH_OK: u32 = 1u32
+
+// -------- state --------
+
+/// Boxes a new node's starting state.
+pub fn create<T: bloodot.Class + std.Storable>(inst: bloodot.Instance) needs { bloodot.Raw } {
+    match std.hot.try_box_new<T>(bloodot.Class.initial()) {
+        .Ok(handle) => bloodot.Raw.instance_set_state_box(inst.raw, handle),
+        .Err(_) => refuse("too many live nodes (65,536 state boxes): keep bulk entities inside one node's state"),
+    }
+}
+
+/// Drops a node's state. After a trap the state may still be checked out, and is then lost.
+pub fn free<T: std.Storable>(inst: bloodot.Instance) needs { bloodot.Raw } {
+    let _ = std.hot.try_box_drop<T>(bloodot.Raw.instance_state_box(inst.raw))
+}
+
+/// The handle of a node's state. Taking and putting state through it needs no service, so the
+/// glue functions that run game code hold only the services game code may use.
+pub fn handle(inst: bloodot.Instance) -> u64 needs { bloodot.Raw } {
+    bloodot.Raw.instance_state_box(inst.raw)
+}
+
+/// Checks the state out for one call. `None` means the node is already running one.
+pub fn take<T: std.Storable>(handle: u64) -> Option<T> { std.hot.try_box_take<T>(handle) }
+
+/// Commits the state after a call.
+pub fn put<T: std.Storable>(handle: u64, move state: T) { std.hot.box_put(handle, move state) }
+
+/// Reports a lifecycle call that re-entered a node already running a Blood call.
+pub fn finish_hook(ran: bool, class_name: str) needs { bloodot.Raw } {
+    if !ran { report_reentrant(class_name) }
+}
+
+/// Returns a method's result to Godot; `None` is a re-entrant call, which is reported instead.
+pub fn finish_call(ctx: bloodot.CallCtx, result: Option<bloodot.Variant>, class_name: str) needs { bloodot.Raw } {
+    match result {
+        .Some(v) => ret(ctx, v),
+        .None => report_reentrant(class_name),
+    }
+}
+
+priv fn report_reentrant(class_name: str) needs { bloodot.Raw } {
+    bloodot.Raw.print_error(
+        "bloodot_reentrant: ${class_name} was called while the same node was already running a Blood call; the call was skipped",
+        class_name, "bloodot", 0i32,
+    )
+}
+
+// -------- arguments --------
+
+pub fn args(ctx: bloodot.CallCtx) -> Vec<bloodot.Variant> needs { bloodot.Raw } {
+    [read_arg(ctx, i) for i in 0u32..ctx.arg_count()]
+}
+
+priv fn read_arg(ctx: bloodot.CallCtx, i: u32) -> bloodot.Variant needs { bloodot.Raw } {
+    match ctx.arg_type(i) {
+        .Bool => .Bool { value: ctx.arg_bool(i) },
+        .Int => .Int { value: ctx.arg_i64(i) },
+        .Float => .Float { value: ctx.arg_f64(i) },
+        .String | .StringName => .Str { value: ctx.arg_str(i) },
+        .Vector2 => .Vector2 { value: ctx.arg_vec2(i) },
+        .Vector3 => .Vector3 { value: ctx.arg_vec3(i) },
+        .Color => .Color { value: ctx.arg_color(i) },
+        _ => .Nil,
+    }
+}
+
+priv fn ret(ctx: bloodot.CallCtx, v: bloodot.Variant) needs { bloodot.Raw } {
+    match v {
+        .Nil => ctx.ret_nil(),
+        .Bool { value } => ctx.ret_bool(value),
+        .Int { value } => ctx.ret_i64(value),
+        .Float { value } => ctx.ret_f64(value),
+        .Str { value } => ctx.ret_str(value),
+        .Vector2 { value } => ctx.ret_vec2(value),
+        .Vector3 { value } => ctx.ret_vec3(value),
+        .Color { value } => ctx.ret_color(value),
+    }
+}
+
+/// Reads or writes an exported field for slot `SLOT_PROP + n`.
+pub fn prop<T: bloodot.Class>(mut s: T, slot: u32, args: [bloodot.Variant]) -> bloodot.Variant {
+    let n = (slot - SLOT_PROP).to_u64()
+    if n % 2 == 0 { return bloodot.Class.get_prop(s, n / 2) }
+    let _ = bloodot.Class.set_prop(mut s, n / 2, args[0])
+    .Nil
+}
+
+// -------- registration --------
+
+/// Registers class `id` with Godot: its lifecycle hooks, methods, properties and signals. Traps
+/// if Godot refuses one, so a half-registered class is never silent.
+pub fn register(
+    id: u32,
+    class: bloodot.ClassSpec,
+    hooks: [u32],
+    props: [bloodot.PropSpec],
+    methods: [bloodot.MethodSpec],
+    signals: [bloodot.SignalSpec],
+) needs { bloodot.Raw } {
+    let mask = 0u32
+    for h in hooks { mask = mask | (1u32 << h) }
+    require(bloodot.Raw.register_class(id, class.name, class.base, mask) != 0u8, class.name)
+
+    for i in 0u64..props.len() {
+        let p = props[i]
+        let slot = SLOT_PROP + (2u64 * i).to_u32()
+        let value = [bloodot.Param.new("value", p.ty)]
+        bind(id, slot, class.name, "get_${p.name}", [], p.ty)
+        bind(id, slot + 1u32, class.name, "set_${p.name}", value, .Nil)
+        property(class.name, p.name, p.ty, p.hint, "get_${p.name}", "set_${p.name}")
+    }
+    for i in 0u64..methods.len() {
+        let m = methods[i]
+        bind(id, SLOT_METHOD + i.to_u32(), class.name, m.name, m.params, m.returns)
+    }
+    for g in methods {
+        if g.get == "" { continue }
+        let setter = ""
+        for m in methods { if m.set == g.get { setter = m.name.clone() } }
+        property(class.name, g.get, g.returns, "", g.name, setter)
+    }
+    for m in methods {
+        if m.set != "" && !has_getter(methods, m.set) {
+            refuse("${class.name}.${m.name} sets property `${m.set}`, which has no getter")
+        }
+    }
+    for sig in signals {
+        let (types, names) = pack_params(sig.params)
+        let ok = bloodot.Raw.register_signal(class.name, sig.name, sig.params.len().to_u32(), types, names)
+        require(ok != 0u8, sig.name)
+    }
+}
+
+priv fn has_getter(methods: [bloodot.MethodSpec], name: str) -> bool {
+    for m in methods { if m.get == name { return true } }
+    false
+}
+
+priv fn bind(
+    id: u32, slot: u32, class_name: str, name: str, params: [bloodot.Param], returns: bloodot.VariantType,
+) needs { bloodot.Raw } {
+    let (types, names) = pack_params(params)
+    let ok = bloodot.Raw.bind_method(
+        id, slot, class_name, name, returns.to_i32(), params.len().to_u32(), types, names, bloodot.METHOD_FLAGS_DEFAULT,
+    )
+    require(ok != 0u8, name)
+}
+
+priv fn property(
+    class_name: str, name: str, ty: bloodot.VariantType, hint: str, getter: str, setter: str,
+) needs { bloodot.Raw } {
+    let (kind, text) = bloodot.parse_hint(hint) ?? (bloodot.PropertyHint.None, "")
+    let ok = bloodot.Raw.register_property(
+        class_name, name, ty.to_i32(), kind.to_u32(), text, bloodot.PROPERTY_USAGE_DEFAULT, getter, setter,
+    )
+    require(ok != 0u8, name)
+}
+
+priv fn require(ok: bool, what: str) needs { bloodot.Raw } {
+    if !ok { refuse("Godot refused to register `${what}`") }
+}
+
+/// Reports `why` to Godot, then traps so the firewall stops here.
+priv fn refuse(why: str) needs { bloodot.Raw } {
+    bloodot.Raw.print_error("bloodot: ${why}", "bloodot.glue", "bloodot", 0i32)
+    assert false
+}
+
+priv fn pack_params(params: [bloodot.Param]) -> (Vec<i32>, str) {
+    let types = [p.ty.to_i32() for p in params]
+    let names = std.text.join([p.name.clone() for p in params], ",")
+    (types, names)
+}

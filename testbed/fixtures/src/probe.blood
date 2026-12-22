@@ -1,0 +1,41 @@
+/// A class that misbehaves on request, for `testbed/godot/verify_runtime.gd`.
+namespace fixtures.probe
+
+@derive(bloodot.Signals)
+pub enum Signals {
+    Pinged { count: i64, label: str }
+}
+
+@derive(bloodot.Class)
+@bloodot.Class(name: "BloodProbe", base: "Node2D")
+pub struct Probe {
+    @bloodot.Class(export)
+    pub label: str = "probe"
+    pub count: i64 = 0
+    pub log: Vec<str> = []
+}
+
+/// Emits twice, counting both first, so a listener that reads `count` sees whether the state was
+/// committed before the signals went out.
+@derive(bloodot.Method)
+pub fn Probe.ping_twice(mut s: Probe, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+    me.emit(.Pinged { count: 1, label: s.label.clone() })
+    me.emit(.Pinged { count: 2, label: s.label.clone() })
+    s.count = s.count + 2
+}
+
+@derive(bloodot.Method)
+pub fn Probe.emit_then_trap(mut s: Probe, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+    me.emit(.Pinged { count: 99, label: "must not arrive" })
+    s.count = s.log.len().to_i64()
+    let _ = s.log[7].len()
+}
+
+@derive(bloodot.Method)
+pub fn Probe.get_count(s: Probe) -> i64 { s.count }
+
+@derive(bloodot.Method)
+pub fn Probe.remember(mut s: Probe, text: str) -> str {
+    s.log.push(text.clone())
+    std.text.join(s.log, "|")
+}

@@ -1,0 +1,47 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_main")
+
+[node name="Background" type="ColorRect" parent="."]
+z_index = -10
+offset_right = 1152.0
+offset_bottom = 648.0
+mouse_filter = 2
+color = Color(0.0588235, 0.0705882, 0.12549, 1)
+
+[node name="Orbiter" type="BloodOrbiter" parent="."]
+orbit_radius = 165.0
+orbit_speed = 1.6
+pulse_amplitude = 24.0
+center = Vector2(576, 324)
+
+[node name="PlanetBody" type="Polygon2D" parent="Orbiter"]
+color = Color(0.95, 0.95, 1, 1)
+polygon = PackedVector2Array(0, -24, 21, -12, 21, 12, 0, 24, -21, 12, -21, -12)
+
+[node name="NoseMarker" type="Polygon2D" parent="Orbiter"]
+color = Color(1, 0.28, 0.35, 1)
+polygon = PackedVector2Array(0, -34, 9, -18, -9, -18)
+
+[node name="SpringFollower" type="BloodSpring" parent="."]
+position = Vector2(576, 324)
+stiffness = 140.0
+damping = 11.0
+target = Vector2(576, 324)
+
+[node name="SpringCore" type="Polygon2D" parent="SpringFollower"]
+color = Color(0.32, 0.78, 1, 1)
+polygon = PackedVector2Array(0, -18, 6, -6, 18, 0, 6, 6, 0, 18, -6, 6, -18, 0, -6, -6)
+
+[node name="HudLayer" type="CanvasLayer" parent="."]
+
+[node name="HudLabel" type="Label" parent="HudLayer"]
+offset_left = 20.0
+offset_top = 18.0
+offset_right = 860.0
+offset_bottom = 170.0
+theme_override_font_sizes/font_size = 16
+text = "Bloodot GDExtension Demo"

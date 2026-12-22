@@ -1,0 +1,11 @@
+Package {
+    name: "bloodot"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["bloodot_*"]
+        common: Link {
+            c_sources: ["csrc/bloodot_c.c"]
+            include_dirs: ["csrc"]
+        }
+    }
+}

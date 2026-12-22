@@ -1,0 +1,3 @@
+Workspace {
+    members: ["bloodot", "cli", "demo_ext", "demo_glue", "testbed/fixtures", "testbed/fixtures_glue"]
+}

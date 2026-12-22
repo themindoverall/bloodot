@@ -1,0 +1,106 @@
+namespace bloodot
+
+/// Low-level C ABI bindings to `bloodot_c.c`.
+pub extern service Raw {
+    fn bootstrap(
+        get_proc_addr: u64,
+        library_ptr: u64,
+        init_out_ptr: u64,
+        min_level: i32,
+    ) -> u8 = "bloodot_bootstrap"
+
+    fn get_godot_version(mut out_ver: GodotVersion) = "bloodot_get_godot_version"
+    fn print(msg: [u8]) = "bloodot_print"
+    fn print_warning(msg: [u8], func: [u8], file: [u8], line: i32) = "bloodot_print_warning"
+    fn print_error(msg: [u8], func: [u8], file: [u8], line: i32) = "bloodot_print_error"
+
+    fn register_class(class_id: u32, class_name: [u8], parent_name: [u8], hooks: u32) -> u8 = "bloodot_register_class"
+
+    fn bind_method(
+        class_id: u32,
+        slot: u32,
+        class_name: [u8],
+        method_name: [u8],
+        return_type: i32,
+        arg_count: u32,
+        arg_types: [i32],
+        arg_names_csv: [u8],
+        method_flags: u32,
+    ) -> u8 = "bloodot_bind_method"
+
+    fn register_property(
+        class_name: [u8],
+        prop_name: [u8],
+        prop_type: i32,
+        hint: u32,
+        hint_string: [u8],
+        usage: u32,
+        getter_name: [u8],
+        setter_name: [u8],
+    ) -> u8 = "bloodot_register_property"
+
+    fn register_signal(
+        class_name: [u8],
+        signal_name: [u8],
+        arg_count: u32,
+        arg_types: [i32],
+        arg_names_csv: [u8],
+    ) -> u8 = "bloodot_register_signal"
+
+    fn instance_object(inst_ptr: u64) -> u64 = "bloodot_instance_object"
+    fn instance_state_box(inst_ptr: u64) -> u64 = "bloodot_instance_state_box"
+    fn instance_set_state_box(inst_ptr: u64, state_box: u64) = "bloodot_instance_set_state_box"
+
+    fn arg_count(ctx_ptr: u64) -> u32 = "bloodot_arg_count"
+    fn arg_type(ctx_ptr: u64, idx: u32) -> i32 = "bloodot_arg_type"
+    fn arg_bool(ctx_ptr: u64, idx: u32) -> u8 = "bloodot_arg_bool"
+    fn arg_i64(ctx_ptr: u64, idx: u32) -> i64 = "bloodot_arg_i64"
+    fn arg_f64(ctx_ptr: u64, idx: u32) -> f64 = "bloodot_arg_f64"
+    fn arg_vec2(ctx_ptr: u64, idx: u32, mut out: Vector2) = "bloodot_arg_vec2"
+    fn arg_vec3(ctx_ptr: u64, idx: u32, mut out: Vector3) = "bloodot_arg_vec3"
+    fn arg_color(ctx_ptr: u64, idx: u32, mut out: Color) = "bloodot_arg_color"
+    fn arg_object(ctx_ptr: u64, idx: u32) -> u64 = "bloodot_arg_object"
+    fn arg_string(ctx_ptr: u64, idx: u32, mut buf: [u8]) -> u64 = "bloodot_arg_string"
+
+    fn ret_nil(ctx_ptr: u64) = "bloodot_ret_nil"
+    fn ret_bool(ctx_ptr: u64, v: u8) = "bloodot_ret_bool"
+    fn ret_i64(ctx_ptr: u64, v: i64) = "bloodot_ret_i64"
+    fn ret_f64(ctx_ptr: u64, v: f64) = "bloodot_ret_f64"
+    fn ret_vec2(ctx_ptr: u64, x: f32, y: f32) = "bloodot_ret_vec2"
+    fn ret_vec3(ctx_ptr: u64, x: f32, y: f32, z: f32) = "bloodot_ret_vec3"
+    fn ret_color(ctx_ptr: u64, r: f32, g: f32, b: f32, a: f32) = "bloodot_ret_color"
+    fn ret_object(ctx_ptr: u64, obj_ptr: u64) = "bloodot_ret_object"
+    fn ret_string(ctx_ptr: u64, s: [u8]) = "bloodot_ret_string"
+
+    fn emit_begin(obj_ptr: u64, signal_name: [u8]) -> u64 = "bloodot_emit_begin"
+    fn emit_push_bool(emit_ptr: u64, v: u8) = "bloodot_emit_push_bool"
+    fn emit_push_i64(emit_ptr: u64, v: i64) = "bloodot_emit_push_i64"
+    fn emit_push_f64(emit_ptr: u64, v: f64) = "bloodot_emit_push_f64"
+    fn emit_push_vec2(emit_ptr: u64, x: f32, y: f32) = "bloodot_emit_push_vec2"
+    fn emit_push_vec3(emit_ptr: u64, x: f32, y: f32, z: f32) = "bloodot_emit_push_vec3"
+    fn emit_push_color(emit_ptr: u64, r: f32, g: f32, b: f32, a: f32) = "bloodot_emit_push_color"
+    fn emit_push_string(emit_ptr: u64, s: [u8]) = "bloodot_emit_push_string"
+    fn emit_finish(emit_ptr: u64) = "bloodot_emit_finish"
+
+    fn engine_is_editor_hint() -> u8 = "bloodot_engine_is_editor_hint"
+    fn engine_get_fps() -> f64 = "bloodot_engine_get_fps"
+    fn engine_get_process_frames() -> u64 = "bloodot_engine_get_process_frames"
+
+    fn node_get_name(obj_ptr: u64, mut buf: [u8]) -> u64 = "bloodot_node_get_name"
+    fn node_set_name(obj_ptr: u64, name: [u8]) = "bloodot_node_set_name"
+    fn node_get_node_or_null(obj_ptr: u64, path: [u8]) -> u64 = "bloodot_node_get_node_or_null"
+    fn node_queue_free(obj_ptr: u64) = "bloodot_node_queue_free"
+
+    fn node2d_get_position(obj_ptr: u64, mut out: Vector2) = "bloodot_node2d_get_position"
+    fn node2d_set_position(obj_ptr: u64, x: f32, y: f32) = "bloodot_node2d_set_position"
+    fn node2d_get_rotation(obj_ptr: u64) -> f64 = "bloodot_node2d_get_rotation"
+    fn node2d_set_rotation(obj_ptr: u64, radians: f64) = "bloodot_node2d_set_rotation"
+    fn node2d_get_scale(obj_ptr: u64, mut out: Vector2) = "bloodot_node2d_get_scale"
+    fn node2d_set_scale(obj_ptr: u64, x: f32, y: f32) = "bloodot_node2d_set_scale"
+
+    fn canvas_item_get_modulate(obj_ptr: u64, mut out: Color) = "bloodot_canvas_item_get_modulate"
+    fn canvas_item_set_modulate(obj_ptr: u64, r: f32, g: f32, b: f32, a: f32) = "bloodot_canvas_item_set_modulate"
+
+    fn label_set_text(obj_ptr: u64, text: [u8]) = "bloodot_label_set_text"
+    fn label_get_text(obj_ptr: u64, mut buf: [u8]) -> u64 = "bloodot_label_get_text"
+}

@@ -1,0 +1,375 @@
+namespace bloodot
+
+pub const PI: f64 = 3.14159265358979323846
+pub const TAU: f64 = 6.28318530717958647692
+
+/// Godot 2D vector matching Godot's 64-bit single-precision `Vector2` ABI (8 bytes).
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vector2 {
+    pub x: f32
+    pub y: f32
+}
+
+pub fn Vector2.zero() -> Vector2 {
+    Vector2 { x: 0.0f32, y: 0.0f32 }
+}
+
+pub fn Vector2.new(x: f32, y: f32) -> Vector2 {
+    Vector2 { x, y }
+}
+
+pub fn Vector2.from_f64(x: f64, y: f64) -> Vector2 {
+    Vector2 { x: x.to_f32(), y: y.to_f32() }
+}
+
+pub fn Vector2.from_angle(radians: f64) -> Vector2 {
+    Vector2 {
+        x: std.f64.cos(radians).to_f32(),
+        y: std.f64.sin(radians).to_f32(),
+    }
+}
+
+pub fn Vector2.add(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+pub fn Vector2.sub(a: Vector2, b: Vector2) -> Vector2 {
+    Vector2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn Vector2.scale(v: Vector2, s: f32) -> Vector2 {
+    Vector2 { x: v.x * s, y: v.y * s }
+}
+
+pub fn Vector2.dot(a: Vector2, b: Vector2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+pub fn Vector2.length_sq(v: Vector2) -> f32 {
+    v.x * v.x + v.y * v.y
+}
+
+pub fn Vector2.length(v: Vector2) -> f32 {
+    std.f32.hypot(v.x, v.y)
+}
+
+pub fn Vector2.distance_to(a: Vector2, b: Vector2) -> f32 {
+    Vector2.sub(b, a).length()
+}
+
+pub fn Vector2.normalized(v: Vector2) -> Vector2 {
+    let len = v.length()
+    if len <= 0.000001f32 {
+        Vector2.zero()
+    } else {
+        Vector2 { x: v.x / len, y: v.y / len }
+    }
+}
+
+pub fn Vector2.lerp(a: Vector2, b: Vector2, t: f32) -> Vector2 {
+    Vector2 {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+    }
+}
+
+pub fn Vector2.angle(v: Vector2) -> f32 {
+    std.f32.atan2(v.y, v.x)
+}
+
+/// Godot integer 2D vector (`Vector2i`, 8 bytes).
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vector2i {
+    pub x: i32
+    pub y: i32
+}
+
+/// Godot 3D vector matching Godot's single-precision `Vector3` ABI (12 bytes).
+@repr(C)
+@derive(Copy, Eq)
+pub struct Vector3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+pub fn Vector3.zero() -> Vector3 {
+    Vector3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+pub fn Vector3.new(x: f32, y: f32, z: f32) -> Vector3 {
+    Vector3 { x, y, z }
+}
+
+pub fn Vector3.add(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vector3.sub(a: Vector3, b: Vector3) -> Vector3 {
+    Vector3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vector3.scale(v: Vector3, s: f32) -> Vector3 {
+    Vector3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+pub fn Vector3.dot(a: Vector3, b: Vector3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// Godot RGBA color matching `Color` ABI (16 bytes).
+@repr(C)
+@derive(Copy, Eq)
+pub struct Color {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+pub fn Color.rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
+    Color { r, g, b, a }
+}
+
+pub fn Color.rgb(r: f32, g: f32, b: f32) -> Color {
+    Color { r, g, b, a: 1.0f32 }
+}
+
+pub fn Color.white() -> Color {
+    Color { r: 1.0f32, g: 1.0f32, b: 1.0f32, a: 1.0f32 }
+}
+
+pub fn Color.lerp(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+/// Converts HSV (h in [0, 1), s in [0, 1], v in [0, 1]) to an opaque RGBA Color.
+pub fn Color.from_hsv(h: f64, s: f64, v: f64, a: f64) -> Color {
+    let wrapped = h - std.f64.floor(h)
+    let sector = wrapped * 6.0
+    let idx = std.f64.floor(sector).to_i64()
+    let f = sector - std.f64.floor(sector)
+    let p = v * (1.0 - s)
+    let q = v * (1.0 - f * s)
+    let t = v * (1.0 - (1.0 - f) * s)
+    let (r, g, b) = match idx {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+    Color { r: r.to_f32(), g: g.to_f32(), b: b.to_f32(), a: a.to_f32() }
+}
+
+/// Godot engine version info reported by `get_godot_version2`.
+@repr(C)
+@derive(Copy, Eq)
+pub struct GodotVersion {
+    pub major: u32
+    pub minor: u32
+    pub patch: u32
+    pub hex: u32
+}
+
+pub fn GodotVersion.to_str(v: GodotVersion) -> str {
+    "${v.major}.${v.minor}.${v.patch}"
+}
+
+/// Opaque handle to a Blood GDExtension class instance.
+@derive(Copy, Eq)
+pub struct Instance {
+    pub raw: u64
+}
+
+pub fn Instance.is_null(i: Instance) -> bool {
+    i.raw == 0u64
+}
+
+/// Opaque handle to a Godot `Object` pointer (`GDExtensionObjectPtr`).
+@derive(Copy, Eq)
+pub struct ObjectPtr {
+    pub raw: u64
+}
+
+pub fn ObjectPtr.null() -> ObjectPtr {
+    ObjectPtr { raw: 0u64 }
+}
+
+pub fn ObjectPtr.is_null(o: ObjectPtr) -> bool {
+    o.raw == 0u64
+}
+
+/// Handle to a Godot bound-method invocation context.
+@derive(Copy, Eq)
+pub struct CallCtx {
+    pub raw: u64
+}
+
+/// GDExtension initialization stages.
+@derive(Copy, Eq)
+pub enum InitLevel {
+    Core
+    Servers
+    Scene
+    Editor
+}
+
+pub fn InitLevel.to_i32(level: InitLevel) -> i32 {
+    match level {
+        .Core => 0i32,
+        .Servers => 1i32,
+        .Scene => 2i32,
+        .Editor => 3i32,
+    }
+}
+
+pub fn InitLevel.from_i32(raw: i32) -> InitLevel {
+    match raw {
+        0i32 => .Core,
+        1i32 => .Servers,
+        2i32 => .Scene,
+        _ => .Editor,
+    }
+}
+
+/// Godot `GDExtensionVariantType` tags.
+@derive(Copy, Eq)
+pub enum VariantType {
+    Nil
+    Bool
+    Int
+    Float
+    String
+    Vector2
+    Vector2i
+    Rect2
+    Rect2i
+    Vector3
+    Vector3i
+    Transform2D
+    Vector4
+    Vector4i
+    Plane
+    Quaternion
+    Aabb
+    Basis
+    Transform3D
+    Projection
+    Color
+    StringName
+    NodePath
+    Rid
+    Object
+    Callable
+    Signal
+    Dictionary
+    Array
+}
+
+pub fn VariantType.to_i32(vt: VariantType) -> i32 {
+    match vt {
+        .Nil => 0i32,
+        .Bool => 1i32,
+        .Int => 2i32,
+        .Float => 3i32,
+        .String => 4i32,
+        .Vector2 => 5i32,
+        .Vector2i => 6i32,
+        .Rect2 => 7i32,
+        .Rect2i => 8i32,
+        .Vector3 => 9i32,
+        .Vector3i => 10i32,
+        .Transform2D => 11i32,
+        .Vector4 => 12i32,
+        .Vector4i => 13i32,
+        .Plane => 14i32,
+        .Quaternion => 15i32,
+        .Aabb => 16i32,
+        .Basis => 17i32,
+        .Transform3D => 18i32,
+        .Projection => 19i32,
+        .Color => 20i32,
+        .StringName => 21i32,
+        .NodePath => 22i32,
+        .Rid => 23i32,
+        .Object => 24i32,
+        .Callable => 25i32,
+        .Signal => 26i32,
+        .Dictionary => 27i32,
+        .Array => 28i32,
+    }
+}
+
+pub fn VariantType.from_i32(raw: i32) -> VariantType {
+    match raw {
+        1i32 => .Bool,
+        2i32 => .Int,
+        3i32 => .Float,
+        4i32 => .String,
+        5i32 => .Vector2,
+        6i32 => .Vector2i,
+        7i32 => .Rect2,
+        8i32 => .Rect2i,
+        9i32 => .Vector3,
+        10i32 => .Vector3i,
+        11i32 => .Transform2D,
+        12i32 => .Vector4,
+        13i32 => .Vector4i,
+        14i32 => .Plane,
+        15i32 => .Quaternion,
+        16i32 => .Aabb,
+        17i32 => .Basis,
+        18i32 => .Transform3D,
+        19i32 => .Projection,
+        20i32 => .Color,
+        21i32 => .StringName,
+        22i32 => .NodePath,
+        23i32 => .Rid,
+        24i32 => .Object,
+        25i32 => .Callable,
+        26i32 => .Signal,
+        27i32 => .Dictionary,
+        28i32 => .Array,
+        _ => .Nil,
+    }
+}
+
+/// Godot `PropertyHint` values for Inspector metadata.
+@derive(Copy, Eq)
+pub enum PropertyHint {
+    None
+    Range
+    Enum
+    EnumSuggestion
+    ExpEasing
+    Flags
+}
+
+pub fn PropertyHint.to_u32(h: PropertyHint) -> u32 {
+    match h {
+        .None => 0u32,
+        .Range => 1u32,
+        .Enum => 2u32,
+        .EnumSuggestion => 3u32,
+        .ExpEasing => 4u32,
+        .Flags => 6u32,
+    }
+}
+
+pub const PROPERTY_USAGE_NONE: u32 = 0u32
+pub const PROPERTY_USAGE_STORAGE: u32 = 2u32
+pub const PROPERTY_USAGE_EDITOR: u32 = 4u32
+pub const PROPERTY_USAGE_DEFAULT: u32 = 6u32
+
+pub const METHOD_FLAGS_DEFAULT: u32 = 1u32
+pub const METHOD_FLAG_CONST: u32 = 4u32
+pub const METHOD_FLAG_STATIC: u32 = 32u32

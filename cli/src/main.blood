@@ -1,0 +1,148 @@
+namespace bloodot_cli
+
+/// Bloodot: build Godot games in Blood.
+@derive(cli.Command)
+pub enum Args {
+    /// Write the glue package that connects a game package to Godot.
+    Gen {
+        /// The game package.
+        @cli.Command(positional: true)
+        game: str,
+        /// The glue package to write, a folder beside it.
+        @cli.Command(short: "o")
+        out: str,
+        /// Write nothing; exit 1 if the glue is out of date.
+        check: bool,
+        /// Print one JSON object.
+        json: bool,
+    },
+}
+
+/// Exit codes shared by every verb (ADR-008).
+pub const EXIT_OK: u8 = 0u8
+pub const EXIT_FAILED: u8 = 1u8
+pub const EXIT_USAGE: u8 = 2u8
+pub const EXIT_TOOLCHAIN: u8 = 3u8
+
+@derive(std.Json)
+pub struct Diagnostic { pub code: str, pub message: str }
+
+@derive(std.Json)
+pub struct GenReport {
+    pub ok: bool
+    pub classes: Vec<str>
+    /// Files written, or with `--check` the files that are out of date.
+    pub changed: Vec<str>
+    pub diagnostics: Vec<Diagnostic>
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        cli.run<Args>() { args =>
+            match args {
+                .Gen { game, out, check, json } => gen_verb(game, out, check, json),
+            }
+        }
+    }
+}
+
+priv struct Failure { exit: u8, code: str, message: str }
+
+priv fn gen_verb(game: str, out: str, check: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let report = GenReport { ok: true, classes: [], changed: [], diagnostics: [] }
+    let exit = try { generate(game, out, check, mut report)? } catch {
+        Failure { exit, code, message } => {
+            report.ok = false
+            report.diagnostics.push(Diagnostic { code, message })
+            exit
+        },
+    }
+    if json {
+        say("${std.json.encode(report)}\n")
+    } else {
+        for d in report.diagnostics { std.sys.Stdio.eprintln("error[${d.code}]: ${d.message}") }
+        let verb = if check { "stale" } else { "wrote" }
+        for f in report.changed { say("${verb} ${f}\n") }
+        if report.ok { say("ok: ${report.classes.len()} classes\n") }
+    }
+    exit
+}
+
+priv fn generate(
+    game: str, out: str, check: bool, mut report: GenReport,
+) -> u8 needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let glue = std.path.normalize(out)
+    let package = gen.package_name(glue)
+    if !check { ensure_loadable(glue, package)? }
+    let names = definition_names(game)?
+    let classes = try { gen.discover(game, names)? } catch {
+        e => fail Failure { exit: EXIT_FAILED, code: e.code(), message: e.message() },
+    }
+    for c in classes { report.classes.push(c.path.clone()) }
+
+    let files = [
+        ("${glue}/package.blood", gen.manifest(package, game)),
+        ("${glue}/src/glue.blood", gen.render(package, classes)),
+    ]
+    try {
+        for f in files {
+            let current = std.sys.Fs.read_text(f.0) ?? ""
+            if current == f.1 { continue }
+            if !check { std.sys.write_text(f.0, f.1)? }
+            report.changed.push(f.0.clone())
+        }
+    } catch {
+        std.sys.IoError { .. } => fail Failure { exit: EXIT_FAILED, code: "io_error", message: "cannot write `${glue}`" },
+    }
+    if check && report.changed.len() > 0 {
+        fail Failure { exit: EXIT_FAILED, code: "stale_glue", message: "`${glue}` is out of date: run `bloodot gen ${game} -o ${glue}`" }
+    }
+    EXIT_OK
+}
+
+/// Blood refuses a whole workspace when a member folder is missing, and `blood map` needs the
+/// workspace. On a clean checkout this writes an empty glue package for it to load.
+priv fn ensure_loadable(glue: str, package: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.make_dir_all("${glue}/src")?
+        if !std.sys.Fs.exists("${glue}/package.blood")? {
+            std.sys.write_text("${glue}/package.blood", "Package { name: \"${package}\" }\n")?
+        }
+        if !std.sys.Fs.exists("${glue}/src/glue.blood")? {
+            std.sys.write_text("${glue}/src/glue.blood", "namespace ${package}\n")?
+        }
+    } catch {
+        std.sys.IoError { .. } => fail Failure { exit: EXIT_FAILED, code: "io_error", message: "cannot write `${glue}`" },
+    }
+}
+
+/// Every definition name in `package`, from `blood --json map`.
+priv fn definition_names(package: str) -> Vec<str> needs { std.sys.Process } fails { Failure } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["--json", "map", "${package}.*", "--sig", "--all"]
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } =>
+            fail Failure { exit: EXIT_TOOLCHAIN, code: "no_blood", message: "cannot run `blood`: is it on PATH?" },
+        std.sys.Nonzero { output } =>
+            fail Failure { exit: EXIT_FAILED, code: "blood_map", message: "`blood map ${package}` failed: ${output.stdout}${output.stderr}" },
+    }
+    try { names_of(output.stdout)? } catch {
+        _ => fail Failure { exit: EXIT_TOOLCHAIN, code: "blood_map_format", message: "`blood map` printed JSON this bloodot does not understand" },
+    }
+}
+
+/// The part of `blood --json map --sig` this reads.
+@derive(std.Json)
+priv struct MapDoc { sigs: Vec<MapSig> }
+
+@derive(std.Json)
+priv struct MapSig { name: str }
+
+pub fn names_of(json: str) -> Vec<str> fails { std.json.Bad } {
+    let doc: MapDoc = std.json.decode(json)?
+    [s.name.clone() for s in doc.sigs]
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => () }
+}

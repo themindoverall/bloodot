@@ -1,0 +1,82 @@
+namespace bloodot
+
+/// The engine operations game code may use. Unlike [[Raw]], a package needs no FFI access to
+/// call it, and a test can provide its own layer.
+///
+/// Covers the classes the demo needs; the generated `gd` package replaces the per-class
+/// operations (ADR-006).
+pub service Scene {
+    fn is_editor_hint() -> bool
+    fn print(msg: str)
+
+    fn node_name(obj: u64) -> str
+    fn position(obj: u64) -> Vector2
+    fn set_position(obj: u64, pos: Vector2)
+    fn rotation(obj: u64) -> f64
+    fn set_rotation(obj: u64, radians: f64)
+    fn scale(obj: u64) -> Vector2
+    fn set_scale(obj: u64, scale: Vector2)
+    fn modulate(obj: u64) -> Color
+    fn set_modulate(obj: u64, color: Color)
+    fn queue_free(obj: u64)
+
+    /// Sends a signal. During a callback it is held until the node's state is committed, and
+    /// dropped if the callback traps.
+    fn emit(obj: u64, signal: Emission)
+}
+
+pub layer LiveScene: Scene needs { Raw } {
+    fn is_editor_hint() -> bool { Raw.engine_is_editor_hint() != 0u8 }
+    fn print(msg: str) { Raw.print(msg) }
+
+    fn node_name(obj: u64) -> str {
+        let probe = std.bytes.Bytes.new()
+        let probe_slice = probe.slice_mut(0u64, 0u64)
+        let needed = Raw.node_get_name(obj, mut probe_slice)
+        let buf = std.bytes.Bytes.zeroed(needed)
+        let out = buf.slice_mut(0u64, needed)
+        let _ = Raw.node_get_name(obj, mut out)
+        std.text.from_utf8_lossy(buf.view_of())
+    }
+    fn position(obj: u64) -> Vector2 {
+        let out = Vector2.zero()
+        Raw.node2d_get_position(obj, mut out)
+        out
+    }
+    fn set_position(obj: u64, pos: Vector2) { Raw.node2d_set_position(obj, pos.x, pos.y) }
+    fn rotation(obj: u64) -> f64 { Raw.node2d_get_rotation(obj) }
+    fn set_rotation(obj: u64, radians: f64) { Raw.node2d_set_rotation(obj, radians) }
+    fn scale(obj: u64) -> Vector2 {
+        let out = Vector2.new(1.0f32, 1.0f32)
+        Raw.node2d_get_scale(obj, mut out)
+        out
+    }
+    fn set_scale(obj: u64, scale: Vector2) { Raw.node2d_set_scale(obj, scale.x, scale.y) }
+    fn modulate(obj: u64) -> Color {
+        let out = Color.white()
+        Raw.canvas_item_get_modulate(obj, mut out)
+        out
+    }
+    fn set_modulate(obj: u64, color: Color) {
+        Raw.canvas_item_set_modulate(obj, color.r, color.g, color.b, color.a)
+    }
+    fn queue_free(obj: u64) { Raw.node_queue_free(obj) }
+
+    fn emit(obj: u64, signal: Emission) {
+        let e = Raw.emit_begin(obj, signal.name)
+        if e == 0u64 { return }
+        for arg in signal.args {
+            match arg {
+                .Nil => (),
+                .Bool { value } => Raw.emit_push_bool(e, if value { 1u8 } else { 0u8 }),
+                .Int { value } => Raw.emit_push_i64(e, value),
+                .Float { value } => Raw.emit_push_f64(e, value),
+                .Str { value } => Raw.emit_push_string(e, value),
+                .Vector2 { value } => Raw.emit_push_vec2(e, value.x, value.y),
+                .Vector3 { value } => Raw.emit_push_vec3(e, value.x, value.y, value.z),
+                .Color { value } => Raw.emit_push_color(e, value.r, value.g, value.b, value.a),
+            }
+        }
+        Raw.emit_finish(e)
+    }
+}

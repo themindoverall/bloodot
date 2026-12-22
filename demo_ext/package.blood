@@ -1,0 +1,5 @@
+Package {
+    name: "demo_ext"
+    version: "0.1.0"
+    deps: [Dep { name: "bloodot" }]
+}

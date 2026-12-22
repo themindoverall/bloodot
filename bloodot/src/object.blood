@@ -1,0 +1,43 @@
+namespace bloodot
+
+/// A typed handle to an engine object the scene tree owns. The handle borrows its identity and
+/// never frees it.
+pub trait EngineClass {
+    fn from_object(obj: ObjectPtr) -> Self
+}
+
+@derive(Copy, Eq)
+pub struct Node2D {
+    priv obj: ObjectPtr
+}
+
+impl EngineClass for Node2D {
+    fn from_object(obj: ObjectPtr) -> Self { Node2D { obj } }
+}
+
+pub fn Node2D.name(n: Node2D) -> str needs { Scene } { Scene.node_name(n.obj.raw) }
+pub fn Node2D.position(n: Node2D) -> Vector2 needs { Scene } { Scene.position(n.obj.raw) }
+pub fn Node2D.set_position(n: Node2D, pos: Vector2) needs { Scene } { Scene.set_position(n.obj.raw, pos) }
+pub fn Node2D.rotation(n: Node2D) -> f64 needs { Scene } { Scene.rotation(n.obj.raw) }
+pub fn Node2D.set_rotation(n: Node2D, radians: f64) needs { Scene } { Scene.set_rotation(n.obj.raw, radians) }
+pub fn Node2D.scale(n: Node2D) -> Vector2 needs { Scene } { Scene.scale(n.obj.raw) }
+pub fn Node2D.set_scale(n: Node2D, scale: Vector2) needs { Scene } { Scene.set_scale(n.obj.raw, scale) }
+pub fn Node2D.modulate(n: Node2D) -> Color needs { Scene } { Scene.modulate(n.obj.raw) }
+pub fn Node2D.set_modulate(n: Node2D, color: Color) needs { Scene } { Scene.set_modulate(n.obj.raw, color) }
+pub fn Node2D.queue_free(n: Node2D) needs { Scene } { Scene.queue_free(n.obj.raw) }
+
+/// The node a callback is running on: `B` is its Godot base class, `S` the signals it may emit.
+@derive(Copy)
+pub struct Me<B, S> {
+    priv obj: ObjectPtr
+}
+
+/// Used by generated code to hand a callback its node.
+pub fn Me.of<B, S>(obj: ObjectPtr) -> Me<B, S> { Me { obj } }
+
+pub fn Me.node<B: EngineClass, S>(me: Me<B, S>) -> B { EngineClass.from_object(me.obj) }
+
+/// Sends `signal` once this callback's state is committed.
+pub fn Me.emit<B, S: Signals>(me: Me<B, S>, signal: S) needs { Scene } {
+    Scene.emit(me.obj.raw, Signals.emission(signal))
+}

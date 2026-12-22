@@ -1,0 +1,56 @@
+namespace bloodot
+
+/// Typed argument descriptor for a bound Godot method or signal.
+pub struct Param {
+    pub name: str
+    pub ty: VariantType
+}
+
+pub fn Param.new(name: str, ty: VariantType) -> Param {
+    Param { name: name.clone(), ty }
+}
+
+/// Name and base of a Godot class written with `@derive(bloodot.Class)`.
+pub struct ClassSpec {
+    pub name: str
+    pub base: str
+}
+
+/// An exported field. `hint` is `kind:args`, for example `range:1,600,1`.
+pub struct PropSpec {
+    pub name: str
+    pub ty: VariantType
+    pub hint: str
+}
+
+/// A method written with `@derive(bloodot.Method)`. `get`/`set` name the property it backs.
+pub struct MethodSpec {
+    pub name: str
+    pub params: Vec<Param>
+    pub returns: VariantType
+    pub get: str
+    pub set: str
+}
+
+pub struct SignalSpec {
+    pub name: str
+    pub params: Vec<Param>
+}
+
+/// One signal ready to send: its Godot name and arguments.
+pub struct Emission {
+    pub name: str
+    pub args: Vec<Variant>
+}
+
+/// Splits a `kind:args` hint into Godot's hint id and hint string; `None` for an unknown kind.
+pub fn parse_hint(hint: str) -> Option<(PropertyHint, str)> {
+    if hint == "" { return .Some((PropertyHint.None, "")) }
+    let colon = hint.find(":") ?? hint.len()
+    let kind: view str = hint[0u64..colon]
+    let rest = if colon < hint.len() { hint[colon + 1u64..hint.len()].clone() } else { "" }
+    if kind == "range" { return .Some((PropertyHint.Range, rest)) }
+    if kind == "enum" { return .Some((PropertyHint.Enum, rest)) }
+    if kind == "flags" { return .Some((PropertyHint.Flags, rest)) }
+    .None
+}

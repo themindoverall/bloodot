@@ -1,0 +1,112 @@
+namespace bloodot
+
+test "ABI struct sizes match Godot 4.8 float_64 layout" {
+    assert std.mem.size_of<Vector2>() == 8u64
+    assert std.mem.size_of<Vector2i>() == 8u64
+    assert std.mem.size_of<Vector3>() == 12u64
+    assert std.mem.size_of<Color>() == 16u64
+    assert std.mem.size_of<GodotVersion>() == 16u64
+}
+
+test "Vector2 arithmetic and geometry" {
+    let a = Vector2.new(3.0f32, 4.0f32)
+    let b = Vector2.new(1.0f32, -2.0f32)
+    assert a.length() == 5.0f32
+    assert a.length_sq() == 25.0f32
+    let sum = Vector2.add(a, b)
+    assert sum.x == 4.0f32 && sum.y == 2.0f32
+    let diff = Vector2.sub(a, b)
+    assert diff.x == 2.0f32 && diff.y == 6.0f32
+    let n = a.normalized()
+    assert n.x > 0.59f32 && n.x < 0.61f32
+    assert n.y > 0.79f32 && n.y < 0.81f32
+    let mid = Vector2.lerp(Vector2.zero(), Vector2.new(10.0f32, 20.0f32), 0.5f32)
+    assert mid.x == 5.0f32 && mid.y == 10.0f32
+}
+
+test "Color HSV conversion produces expected primaries" {
+    let red = Color.from_hsv(0.0, 1.0, 1.0, 1.0)
+    assert red.r > 0.99f32 && red.g < 0.01f32 && red.b < 0.01f32
+    let green = Color.from_hsv(1.0 / 3.0, 1.0, 1.0, 1.0)
+    assert green.r < 0.01f32 && green.g > 0.99f32 && green.b < 0.01f32
+    let blue = Color.from_hsv(2.0 / 3.0, 1.0, 1.0, 1.0)
+    assert blue.r < 0.01f32 && blue.g < 0.01f32 && blue.b > 0.99f32
+}
+
+test "InitLevel and VariantType roundtrip" {
+    assert InitLevel.from_i32(InitLevel.Scene.to_i32()) == .Scene
+    assert InitLevel.from_i32(InitLevel.Editor.to_i32()) == .Editor
+    assert VariantType.from_i32(VariantType.Vector2.to_i32()) == .Vector2
+    assert VariantType.from_i32(VariantType.Color.to_i32()) == .Color
+    assert VariantType.from_i32(VariantType.String.to_i32()) == .String
+}
+
+test "GodotVersion formatting" {
+    let v = GodotVersion { major: 4u32, minor: 8u32, patch: 0u32, hex: 0x040800u32 }
+    assert v.to_str() == "4.8.0"
+}
+
+test "numbers convert between Godot int and float, other mismatches do not" {
+    let whole: Option<f32> = GodotType.from_variant(Variant.Int { value: 3 })
+    assert whole == Option.Some(3.0f32)
+    let text: Option<str> = GodotType.from_variant(Variant.Int { value: 3 })
+    assert text is .None
+    let vec: Option<Vector2> = GodotType.from_variant(GodotType.to_variant(Vector2.new(1.0f32, 2.0f32)))
+    assert vec == Option.Some(Vector2.new(1.0f32, 2.0f32))
+}
+
+test "hints split into a kind and Godot's hint string" {
+    let (kind, text) = parse_hint("range:1,600,1") ?? (PropertyHint.None, "")
+    assert kind == .Range && text == "1,600,1"
+    assert parse_hint("rnage:1,2") is .None
+}
+
+@derive(Class)
+@Class(name: "Sample", base: "Node")
+priv struct Sample {
+    @Class(export, hint: "range:0,10")
+    hp: i64 = 7
+    secret: i64 = 1
+    @Class(export)
+    title: str = "hero"
+}
+
+test "a derived class exposes only exported fields" {
+    let s = Sample.initial()
+    let props = Sample.props()
+    assert props.len() == 2
+    assert props[0].name == "hp" && props[0].ty == .Int && props[0].hint == "range:0,10"
+    assert props[1].name == "title" && props[1].ty == .String
+
+    assert Sample.set_prop(mut s, 1, Variant.Str { value: "mage" })
+    assert s.title == "mage"
+    assert !Sample.set_prop(mut s, 0, Variant.Str { value: "x" })
+    assert s.hp == 7
+    assert !Sample.set_prop(mut s, 9, Variant.Int { value: 1 })
+}
+
+@derive(Signals)
+priv enum SampleSignals { Died, HitTaken { damage: i64, by: str } }
+
+test "derived signals use snake_case names and keep argument order" {
+    let specs = SampleSignals.signals()
+    assert specs[0].name == "died" && specs[0].params.len() == 0
+    assert specs[1].name == "hit_taken" && specs[1].params[1].name == "by"
+    let sent = SampleSignals.emission(.HitTaken { damage: 4, by: "rat" })
+    assert sent.name == "hit_taken"
+    assert sent.args[1] is .Str { .. }
+}
+
+test "a node's state cannot be taken twice at once" {
+    match std.hot.try_box_new(Sample.initial()) {
+        .Ok(handle) => {
+            let first: Option<Sample> = bloodot.glue.take(handle)
+            let second: Option<Sample> = bloodot.glue.take(handle)
+            assert second is .None
+            if move first is .Some(s) { bloodot.glue.put(handle, move s) }
+            let again: Option<Sample> = bloodot.glue.take(handle)
+            assert again is .Some(_)
+        },
+        .Err(_) => assert false,
+    }
+}

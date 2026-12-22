@@ -1,0 +1,13 @@
+.blood/
+.bloodot/
+demo/.godot/
+testbed/godot/.godot/
+*.so
+*.dylib
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj

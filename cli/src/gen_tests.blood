@@ -1,0 +1,60 @@
+namespace bloodot_cli.gen
+
+priv fn spring_names() -> Vec<str> {
+    [
+        "game.spring.Spring", "game.spring.Class_for_Spring", "game.spring.Signals_for_Events",
+        "game.spring.Spring.ready", "game.spring.Spring.physics_process", "game.spring.Spring.present_physics",
+        "game.spring.Spring.push", "game.spring.Spring.push_spec", "game.spring.Spring.push_invoke",
+        "game.spring.Spring.hand_invoke", "game.spring.Spring.helper",
+    ]
+}
+
+test "discover finds a class with its hooks, signals and derived methods" {
+    let classes = discover("game", spring_names())?
+    assert classes.len() == 1
+    assert classes[0].path == "game.spring.Spring"
+    assert classes[0].signals == Option.Some("game.spring.Events")
+    assert classes[0].hooks == ["ready", "physics_process", "present_physics"]
+    // `hand_invoke` has no `hand_spec`: it is the author's own function.
+    assert classes[0].methods == ["push"]
+}
+
+test "discover does not depend on the order of names" {
+    let names = spring_names()
+    names.reverse()
+    assert discover("game", names)? == discover("game", spring_names())?
+}
+
+priv fn refusal(names: [str]) -> str {
+    try {
+        let _ = discover("game", names)?
+        "accepted"
+    } catch { e => e.code() }
+}
+
+test "discover refuses packages the glue cannot represent" {
+    assert refusal(["game.a.A"]) == "no_classes"
+    assert refusal(["game.a.Class_for_A", "game.a.Class_for_B"]) == "shared_namespace"
+    assert refusal(["game.a.Class_for_A", "game.b.Class_for_B"]) == "accepted"
+    assert refusal(["game.a.Class_for_A", "game.a.Signals_for_S", "game.a.Signals_for_T"]) == "many_signals"
+    assert refusal(["game.a.Class_for_A", "game.a.A.present"]) == "present_without_tick"
+}
+
+test "a presented tick commits state before the engine sees the frame" {
+    let source = render("glue", discover("game", spring_names())?)
+    let tick = source.find("Spring.physics_process(mut s, delta)")?
+    let commit = source.find_from("put(handle, move s)", tick)?
+    let show = source.find("Spring.present_physics(")?
+    assert tick < commit && commit < show
+}
+
+test "a class without signals or methods still renders" {
+    let source = render("glue", discover("game", ["game.a.Class_for_A"])?)
+    assert source.contains("game.a.A.class_spec()")
+    assert source.contains("        [],\n    )\n")
+}
+
+test "package_name is the last folder" {
+    assert package_name("testbed/fixtures_glue") == "fixtures_glue"
+    assert package_name("glue/") == "glue"
+}
