@@ -22,3 +22,4 @@ See also: [DevEx & Full-Stack Architecture Design](../designs/devex-architecture
 | [20261222-011](20261222-011-warm-restart-restore-reload.md) | 2026-12-22 | Accepted | Warm restart-and-restore reload first (in-process swap deferred to Phase 3) |
 | [20261222-012](20261222-012-soa-thin-shell-and-procedural-assets.md) | 2026-12-22 | Accepted | Shared contract for multi-node & `SoA` thin-shell games + optional build-time procedural assets |
 | [20261222-013](20261222-013-spine-contract-as-built.md) | 2026-12-22 | Accepted | Spine contract as built (amends 002, 003, 004, 005) |
+| [20261222-014](20261222-014-generated-gd-package-and-gate-result.md) | 2026-12-22 | Accepted | Generated `gd` package and the Phase 1 gate result (amends 005, 006) |
