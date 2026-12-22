@@ -213,6 +213,8 @@ priv fn park(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Un
     if s.ended { return () }
     if !s.checked {
         s.checked = true
+        // Loading the first scene does not use up the lease.
+        s.last_request = std.sys.Clock.now()
         if !fixed_step() {
             return give_up(mut s, "bridge_not_deterministic", "start Godot with --fixed-fps equal to physics/common/physics_ticks_per_second")
         }

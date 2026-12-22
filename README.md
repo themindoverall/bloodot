@@ -67,7 +67,7 @@ The trap is reported as a Godot error with the Blood source line. Signals emitte
 The bridge starts only when the environment names a socket in a private folder and a nonce. `cli/src/bridge.blood` is the client, and `cli/src/bridge_game.blood` starts a game with a bridge:
 
 ```blood
-let ticks = bloodot_cli.bridge.with_game(bloodot_cli.bridge.Launch { project: "demo" }) { mut g =>
+let ticks = bloodot_cli.bridge.with_game(bloodot_cli.bridge.Launch { project: "path/to/godot" }) { mut g =>
     g.client.step_ticks(60u64)?.physics_ticks    // exactly 60
 }?
 ```

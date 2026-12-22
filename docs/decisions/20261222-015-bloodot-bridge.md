@@ -24,7 +24,7 @@
 7. **Deterministic mode parks in Godot's main-loop frame callback**, not at `SceneTree.process_frame` as ADR-010 says. That signal fires before the frame's `_process` calls, so a game parked there has run half a frame. The callback runs after a whole iteration.
 8. **The fixed step is checked by its effect.** Godot does not show `--fixed-fps` in `OS.get_cmdline_args()`. After the first frame the bridge compares the frame's delta with the physics rate, and ends the game with `bridge_not_deterministic` if they differ. A step that runs any other number of ticks is an error, `not_exact`.
 9. **The first park is after one tick.** `session.hello` reports the counters, so a client counts from there.
-10. **The lease counts from the last answered request**, connected or not. When it ends, the game prints `bridge_orphaned` and exits with 4 (ADR-008).
+10. **The lease counts from the last answered request**, or from the first park, whether or not a client is connected. When it ends, the game prints `bridge_orphaned` and exits with 4 (ADR-008).
 11. **Interactive mode polls from a hidden node** (`PROCESS_MODE_ALWAYS`, internal, last in `_process`, first in `_physics_process`) for at most 4 ms per frame. The library adds the node itself, so the project needs no autoload. A step unpauses the tree, counts, and pauses it again. The game then stays held until `time.resume` or until the client leaves, and gets its own `paused` value back. A step of 0 only holds it. Steps report `"exact": false`.
 
 ### State
@@ -38,7 +38,7 @@
 17. **Events** (`log`, `trap`, `signal`) are numbered. The last 4096 are kept, and `events.read` says how many were lost. Signals are those that Blood code emits.
 
 ## Consequences
-- Whoever knows the nonce can call any method, `OS.execute` through a node's script included. The nonce and the private folder are the boundary, and they protect against other users, not against the same user.
+- Whoever knows the nonce can call any method of any node, and so can run code as the user. The nonce and the private folder are the boundary, and they protect against other users, not against the same user.
 - A snapshot holds Blood state only. Engine properties such as `position`, GDScript variables, physics bodies and random seeds are not in it, so a game that keeps state there continues differently after a restore.
 - A field the class marks to be left out of its JSON is reset by a restore, and nothing reports it.
 - If the server itself traps, a deterministic game exits with 1 and `bridge_trapped`; an interactive game plays on without a bridge.

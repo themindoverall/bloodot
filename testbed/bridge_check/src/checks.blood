@@ -223,7 +223,7 @@ priv fn orphans(mut t: Tally, dev: str) needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
 } fails { bloodot_cli.bridge.BridgeError } {
     let short = game(dev)
-    short.lease_ms = 300u64
+    short.lease_ms = 500u64
     bloodot_cli.bridge.with_game(short) { mut g =>
         // Hang up in the middle of a step, as a killed client does.
         g.client.timeout_ns = 0u64
@@ -266,9 +266,7 @@ priv fn interactive(mut t: Tally, dev: str) needs {
         let wait = 5_000_000_000u64
         t.expect(g.client.hello.mode == "interactive" && !g.client.hello.exact, "hello says interactive, not exact")
         let a = calls(mut g.client)?
-        std.sys.Clock.sleep(std.time.millis(100))
-        let b = calls(mut g.client)?
-        t.expect(b.0 > a.0 && b.1 > a.1, "the game runs on while the client is idle")
+        t.expect(moves_on(mut g.client, a)?, "the game runs on while the client is idle")
         t.expect(!nodes(g.client.tree("/root", 9u64)?.root).contains("BloodotBridge"), "the bridge's own node is hidden")
 
         let first = g.client.step_ticks(0u64)?
@@ -284,8 +282,7 @@ priv fn interactive(mut t: Tally, dev: str) needs {
         std.sys.Clock.sleep(std.time.millis(50))
         t.equal(calls(mut g.client)?, after, "the game stays held after a step")
         g.client.resume()?
-        std.sys.Clock.sleep(std.time.millis(50))
-        t.expect(calls(mut g.client)?.0 > after.0, "time.resume lets it run")
+        t.expect(moves_on(mut g.client, after)?, "time.resume lets it run")
 
         let _ = g.client.step_ticks(1u64)?
         let held = calls(mut g.client)?
@@ -295,11 +292,23 @@ priv fn interactive(mut t: Tally, dev: str) needs {
         let answer = try { half.exchange(std.bytes.of_str("{\"json"))? } catch { e => e.code.clone() }
         t.equal(answer, "timed_out", "half a request gets no answer")
         let next = bloodot_cli.bridge.Client.connect(g.socket, g.nonce, wait)?
-        t.expect(calls(mut next)?.0 > held.0, "a client that leaves lets the game go on")
+        t.expect(moves_on(mut next, held)?, "a client that leaves lets the game go on")
         next.quit(0u8)?
         t.equal(g.wait(wait)?, std.sys.Exit.Code { code: 0u8 }, "session.quit works here too")
         next.close()
     }?
+}
+
+/// Whether the scene runs both more ticks and more frames than `from`, given time.
+priv fn moves_on(mut c: bloodot_cli.bridge.Client, from: (i64, i64)) -> bool needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock
+} fails { bloodot_cli.bridge.BridgeError } {
+    for _ in 0..200 {
+        let now = calls(mut c)?
+        if now.0 > from.0 && now.1 > from.1 { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
 }
 
 priv fn nodes(n: bloodot_cli.bridge.Node) -> str {
