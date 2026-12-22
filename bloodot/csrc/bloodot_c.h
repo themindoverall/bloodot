@@ -96,6 +96,9 @@ uint8_t bloodot_register_signal(
     const uint8_t *arg_names_csv, size_t arg_names_csv_len
 );
 
+/* Godot's get_proc_address, for the other C files of this package. 0 before bootstrap. */
+uint64_t bloodot_get_proc_address(void);
+
 /* Instance accessors */
 uint64_t bloodot_instance_object(uint64_t inst_ptr);
 uint64_t bloodot_instance_state_box(uint64_t inst_ptr);

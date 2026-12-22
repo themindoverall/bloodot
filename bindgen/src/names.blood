@@ -1,0 +1,107 @@
+/// Turns Godot names and documentation into Blood ones.
+namespace bloodot_bindgen.names
+
+priv fn upper(c: u8) -> bool { c >= 65u8 && c <= 90u8 }
+priv fn lower(c: u8) -> bool { c >= 97u8 && c <= 122u8 }
+priv fn digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+
+/// `CanvasItem` -> `canvas_item`, `HTTPRequest` -> `http_request`, `Node2D` -> `node2d`.
+pub fn snake(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        if upper(c) && i > 0u64 {
+            let before = name.byte(i - 1u64)
+            let starts_word = upper(before) && i + 1u64 < name.len() && lower(name.byte(i + 1u64))
+            if lower(before) || starts_word { out.push_byte(95u8) }
+        }
+        out.push_byte(if upper(c) { c + 32u8 } else { c })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `CELL_SHAPE_SQUARE` -> `CellShapeSquare`.
+pub fn camel(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for part in name.split("_") {
+        for i in 0u64..part.len() {
+            let c = part.byte(i)
+            if i == 0u64 && lower(c) { c = c - 32u8 }
+            if i > 0u64 && upper(c) && !digit(part.byte(i - 1u64)) { c = c + 32u8 }
+            out.push_byte(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How many leading bytes the values of an enum share as whole words, such as `PROCESS_MODE_`.
+/// Shorter if removing them would leave a name empty or starting with a digit.
+pub fn shared_prefix(names: [str]) -> u64 {
+    if names.len() == 0u64 { return 0u64 }
+    let n = names[0].len()
+    for name in names {
+        let i = 0u64
+        while i < n && i < name.len() && name.byte(i) == names[0].byte(i) { i = i + 1u64 }
+        n = i
+    }
+    while n > 0u64 {
+        let ok = names[0].byte(n - 1u64) == 95u8
+        for name in names {
+            if n >= name.len() || digit(name.byte(n)) { ok = false }
+        }
+        if ok { return n }
+        n = n - 1u64
+    }
+    0u64
+}
+
+
+/// Words Blood's parser reserves (`compiler/syntax/parse/token/kinds.blood`).
+pub const KEYWORDS: str = "namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur continue while return break region self true false assert fail try provide scope fork all race quote race_ok with_timeout dyn buf simd is as in where from needs fails catch extern service layer bundle default trait impl type linear defer copy errdefer shareable pub prop"
+
+/// Blood keeps `copy` for itself even when escaped.
+pub fn method_name(name: str) -> str {
+    if name == "copy" { "copy_" } else { ident(name) }
+}
+
+/// A parameter name, escaped if Blood reserves it.
+pub fn ident(name: str) -> str {
+    if " ${KEYWORDS} ".contains(" ${name} ") { "r#${name}" } else { name.clone() }
+}
+
+/// The first sentence of a Godot description as one line of Blood documentation, without BBCode.
+pub fn doc_line(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 10u8 { break }
+        if c == 91u8 {
+            let close = text.find_from("]", i) ?? text.len()
+            if close < text.len() {
+                push_tag(mut out, text[i + 1u64..close])
+                i = close + 1u64
+                continue
+            }
+        }
+        out.push_byte(c)
+        i = i + 1u64
+        if c == 46u8 && i < text.len() && text.byte(i) == 32u8 && ends_sentence(out.view_of()) { break }
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim()
+}
+
+/// Not after `e.g.` and `i.e.`.
+priv fn ends_sentence(s: [u8]) -> bool {
+    s.len() < 3u64 || s[s.len() - 3u64] != 46u8
+}
+
+/// `[code]` and `[/code]` become backticks, `[method foo]` becomes `foo` in backticks, styling goes.
+priv fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    let name = if tag.starts_with("/") { tag[1u64..tag.len()].clone() } else { tag.clone() }
+    if name == "code" || name == "kbd" || name.starts_with("code ") { return out.push_byte(96u8) }
+    if name == "b" || name == "i" || name == "u" || name == "url" || name.starts_with("url=") { return }
+    let target = ""
+    for w in name.split(" ") { target = w.clone() }
+    out.push_str("`${target}`")
+}

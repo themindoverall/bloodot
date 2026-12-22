@@ -1,0 +1,270 @@
+/// Godot's plain math types that `bloodot` does not define, and how each packs into 64-bit words.
+/// The word layout is Godot's memory layout (single precision, little endian).
+namespace gd
+
+/// A math value that is copied straight into and out of a ptrcall.
+pub trait Pod {
+    fn word(this: Self, i: u64) -> u64
+    fn from_words(w: [u64]) -> Self
+}
+
+priv fn f2(a: f32, b: f32) -> u64 { std.f32.to_bits(a).to_u64() | (std.f32.to_bits(b).to_u64() << 32u64) }
+
+@overflow(wrap)
+priv fn i2(a: i32, b: i32) -> u64 { a.to_u32().to_u64() | (b.to_u32().to_u64() << 32u64) }
+
+/// Component `n` of a value packed as 32-bit floats.
+@overflow(wrap)
+priv fn f(w: [u64], n: u64) -> f32 { std.f32.from_bits((w[n / 2u64] >> (32u64 * (n % 2u64))).to_u32()) }
+
+@overflow(wrap)
+priv fn i(w: [u64], n: u64) -> i32 { (w[n / 2u64] >> (32u64 * (n % 2u64))).to_u32().to_i32() }
+
+/// A resource handle of a server such as `RenderingServer`.
+@derive(Copy, Eq)
+pub struct Rid { priv raw: u64 }
+
+impl Pod for Rid {
+    fn word(this: Rid, i: u64) -> u64 { this.raw }
+    fn from_words(w: [u64]) -> Rid { Rid { raw: w[0] } }
+}
+
+@derive(Copy, Eq)
+pub struct Vector3i { pub x: i32, pub y: i32, pub z: i32 }
+
+@derive(Copy, Eq)
+pub struct Vector4 { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+@derive(Copy, Eq)
+pub struct Vector4i { pub x: i32, pub y: i32, pub z: i32, pub w: i32 }
+
+@derive(Copy, Eq)
+pub struct Quaternion { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+@derive(Copy, Eq)
+pub struct Plane { pub normal: bloodot.Vector3, pub d: f32 }
+
+@derive(Copy, Eq)
+pub struct Rect2 { pub position: bloodot.Vector2, pub size: bloodot.Vector2 }
+
+@derive(Copy, Eq)
+pub struct Rect2i { pub position: bloodot.Vector2i, pub size: bloodot.Vector2i }
+
+@derive(Copy, Eq)
+pub struct Aabb { pub position: bloodot.Vector3, pub size: bloodot.Vector3 }
+
+/// Columns, as in GDScript's `Transform2D(x, y, origin)`.
+@derive(Copy, Eq)
+pub struct Transform2D { pub x: bloodot.Vector2, pub y: bloodot.Vector2, pub origin: bloodot.Vector2 }
+
+/// Rows, which is how Godot stores it. GDScript's `basis.x` is a column.
+@derive(Copy, Eq)
+pub struct Basis { pub row0: bloodot.Vector3, pub row1: bloodot.Vector3, pub row2: bloodot.Vector3 }
+
+@derive(Copy, Eq)
+pub struct Transform3D { pub basis: Basis, pub origin: bloodot.Vector3 }
+
+/// Columns.
+@derive(Copy, Eq)
+pub struct Projection { pub x: Vector4, pub y: Vector4, pub z: Vector4, pub w: Vector4 }
+
+impl Pod for bloodot.Vector2 {
+    fn word(this: bloodot.Vector2, i: u64) -> u64 {
+        f2(this.x, this.y)
+    }
+    fn from_words(w: [u64]) -> bloodot.Vector2 {
+        bloodot.Vector2 { x: f(w, 0u64), y: f(w, 1u64) }
+    }
+}
+
+impl Pod for bloodot.Vector2i {
+    fn word(this: bloodot.Vector2i, i: u64) -> u64 {
+        i2(this.x, this.y)
+    }
+    fn from_words(w: [u64]) -> bloodot.Vector2i {
+        bloodot.Vector2i { x: i(w, 0u64), y: i(w, 1u64) }
+    }
+}
+
+impl Pod for bloodot.Vector3 {
+    fn word(this: bloodot.Vector3, i: u64) -> u64 {
+        match i {
+            0 => f2(this.x, this.y),
+            _ => f2(this.z, 0.0f32),
+        }
+    }
+    fn from_words(w: [u64]) -> bloodot.Vector3 {
+        bloodot.Vector3 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64) }
+    }
+}
+
+impl Pod for Vector3i {
+    fn word(this: Vector3i, i: u64) -> u64 {
+        match i {
+            0 => i2(this.x, this.y),
+            _ => i2(this.z, 0i32),
+        }
+    }
+    fn from_words(w: [u64]) -> Vector3i {
+        Vector3i { x: i(w, 0u64), y: i(w, 1u64), z: i(w, 2u64) }
+    }
+}
+
+impl Pod for Vector4 {
+    fn word(this: Vector4, i: u64) -> u64 {
+        match i {
+            0 => f2(this.x, this.y),
+            _ => f2(this.z, this.w),
+        }
+    }
+    fn from_words(w: [u64]) -> Vector4 {
+        Vector4 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64), w: f(w, 3u64) }
+    }
+}
+
+impl Pod for Vector4i {
+    fn word(this: Vector4i, i: u64) -> u64 {
+        match i {
+            0 => i2(this.x, this.y),
+            _ => i2(this.z, this.w),
+        }
+    }
+    fn from_words(w: [u64]) -> Vector4i {
+        Vector4i { x: i(w, 0u64), y: i(w, 1u64), z: i(w, 2u64), w: i(w, 3u64) }
+    }
+}
+
+impl Pod for bloodot.Color {
+    fn word(this: bloodot.Color, i: u64) -> u64 {
+        match i {
+            0 => f2(this.r, this.g),
+            _ => f2(this.b, this.a),
+        }
+    }
+    fn from_words(w: [u64]) -> bloodot.Color {
+        bloodot.Color { r: f(w, 0u64), g: f(w, 1u64), b: f(w, 2u64), a: f(w, 3u64) }
+    }
+}
+
+impl Pod for Quaternion {
+    fn word(this: Quaternion, i: u64) -> u64 {
+        match i {
+            0 => f2(this.x, this.y),
+            _ => f2(this.z, this.w),
+        }
+    }
+    fn from_words(w: [u64]) -> Quaternion {
+        Quaternion { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64), w: f(w, 3u64) }
+    }
+}
+
+impl Pod for Plane {
+    fn word(this: Plane, i: u64) -> u64 {
+        match i {
+            0 => f2(this.normal.x, this.normal.y),
+            _ => f2(this.normal.z, this.d),
+        }
+    }
+    fn from_words(w: [u64]) -> Plane {
+        Plane { normal: bloodot.Vector3 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64) }, d: f(w, 3u64) }
+    }
+}
+
+impl Pod for Rect2 {
+    fn word(this: Rect2, i: u64) -> u64 {
+        match i {
+            0 => f2(this.position.x, this.position.y),
+            _ => f2(this.size.x, this.size.y),
+        }
+    }
+    fn from_words(w: [u64]) -> Rect2 {
+        Rect2 { position: bloodot.Vector2 { x: f(w, 0u64), y: f(w, 1u64) }, size: bloodot.Vector2 { x: f(w, 2u64), y: f(w, 3u64) } }
+    }
+}
+
+impl Pod for Rect2i {
+    fn word(this: Rect2i, i: u64) -> u64 {
+        match i {
+            0 => i2(this.position.x, this.position.y),
+            _ => i2(this.size.x, this.size.y),
+        }
+    }
+    fn from_words(w: [u64]) -> Rect2i {
+        Rect2i { position: bloodot.Vector2i { x: i(w, 0u64), y: i(w, 1u64) }, size: bloodot.Vector2i { x: i(w, 2u64), y: i(w, 3u64) } }
+    }
+}
+
+impl Pod for Aabb {
+    fn word(this: Aabb, i: u64) -> u64 {
+        match i {
+            0 => f2(this.position.x, this.position.y),
+            1 => f2(this.position.z, this.size.x),
+            _ => f2(this.size.y, this.size.z),
+        }
+    }
+    fn from_words(w: [u64]) -> Aabb {
+        Aabb { position: bloodot.Vector3 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64) }, size: bloodot.Vector3 { x: f(w, 3u64), y: f(w, 4u64), z: f(w, 5u64) } }
+    }
+}
+
+impl Pod for Transform2D {
+    fn word(this: Transform2D, i: u64) -> u64 {
+        match i {
+            0 => f2(this.x.x, this.x.y),
+            1 => f2(this.y.x, this.y.y),
+            _ => f2(this.origin.x, this.origin.y),
+        }
+    }
+    fn from_words(w: [u64]) -> Transform2D {
+        Transform2D { x: bloodot.Vector2 { x: f(w, 0u64), y: f(w, 1u64) }, y: bloodot.Vector2 { x: f(w, 2u64), y: f(w, 3u64) }, origin: bloodot.Vector2 { x: f(w, 4u64), y: f(w, 5u64) } }
+    }
+}
+
+impl Pod for Basis {
+    fn word(this: Basis, i: u64) -> u64 {
+        match i {
+            0 => f2(this.row0.x, this.row0.y),
+            1 => f2(this.row0.z, this.row1.x),
+            2 => f2(this.row1.y, this.row1.z),
+            3 => f2(this.row2.x, this.row2.y),
+            _ => f2(this.row2.z, 0.0f32),
+        }
+    }
+    fn from_words(w: [u64]) -> Basis {
+        Basis { row0: bloodot.Vector3 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64) }, row1: bloodot.Vector3 { x: f(w, 3u64), y: f(w, 4u64), z: f(w, 5u64) }, row2: bloodot.Vector3 { x: f(w, 6u64), y: f(w, 7u64), z: f(w, 8u64) } }
+    }
+}
+
+impl Pod for Transform3D {
+    fn word(this: Transform3D, i: u64) -> u64 {
+        match i {
+            0 => f2(this.basis.row0.x, this.basis.row0.y),
+            1 => f2(this.basis.row0.z, this.basis.row1.x),
+            2 => f2(this.basis.row1.y, this.basis.row1.z),
+            3 => f2(this.basis.row2.x, this.basis.row2.y),
+            4 => f2(this.basis.row2.z, this.origin.x),
+            _ => f2(this.origin.y, this.origin.z),
+        }
+    }
+    fn from_words(w: [u64]) -> Transform3D {
+        Transform3D { basis: Basis { row0: bloodot.Vector3 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64) }, row1: bloodot.Vector3 { x: f(w, 3u64), y: f(w, 4u64), z: f(w, 5u64) }, row2: bloodot.Vector3 { x: f(w, 6u64), y: f(w, 7u64), z: f(w, 8u64) } }, origin: bloodot.Vector3 { x: f(w, 9u64), y: f(w, 10u64), z: f(w, 11u64) } }
+    }
+}
+
+impl Pod for Projection {
+    fn word(this: Projection, i: u64) -> u64 {
+        match i {
+            0 => f2(this.x.x, this.x.y),
+            1 => f2(this.x.z, this.x.w),
+            2 => f2(this.y.x, this.y.y),
+            3 => f2(this.y.z, this.y.w),
+            4 => f2(this.z.x, this.z.y),
+            5 => f2(this.z.z, this.z.w),
+            6 => f2(this.w.x, this.w.y),
+            _ => f2(this.w.z, this.w.w),
+        }
+    }
+    fn from_words(w: [u64]) -> Projection {
+        Projection { x: Vector4 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64), w: f(w, 3u64) }, y: Vector4 { x: f(w, 4u64), y: f(w, 5u64), z: f(w, 6u64), w: f(w, 7u64) }, z: Vector4 { x: f(w, 8u64), y: f(w, 9u64), z: f(w, 10u64), w: f(w, 11u64) }, w: Vector4 { x: f(w, 12u64), y: f(w, 13u64), z: f(w, 14u64), w: f(w, 15u64) } }
+    }
+}

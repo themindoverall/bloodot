@@ -675,6 +675,10 @@ static void bloodot_c_deinitialize(void *userdata, GDExtensionInitializationLeve
 
 /* -------- Public C API called by Blood -------- */
 
+uint64_t bloodot_get_proc_address(void) {
+    return (uint64_t)(uintptr_t)g_api.get_proc;
+}
+
 #define LOAD_PROC(field, type, name) \
     g_api.field = (type)(void *)p_get_proc(name)
 

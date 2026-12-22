@@ -1,0 +1,65 @@
+namespace bloodot_bindgen
+
+test "names follow Blood's conventions" {
+    assert names.snake("CanvasItem") == "canvas_item"
+    assert names.snake("HTTPRequest") == "http_request"
+    assert names.snake("Node2D") == "node2d"
+    assert names.camel("CELL_SHAPE_SQUARE") == "CellShapeSquare"
+    assert names.camel("ASTC_10x5_SFLOAT") == "Astc10x5Sfloat"
+    assert names.ident("from") == "r#from"
+    assert names.ident("position") == "position"
+}
+
+test "an enum's shared prefix stops at a word and never leaves a digit first" {
+    assert names.shared_prefix(["PROCESS_MODE_INHERIT", "PROCESS_MODE_ALWAYS"]) == 13u64
+    assert names.shared_prefix(["MODE_READ", "MODE_READ_WRITE"]) == 5u64
+    assert names.shared_prefix(["SIZE_2D", "SIZE_3D"]) == 0u64
+    assert names.shared_prefix(["OK", "FAILED"]) == 0u64
+}
+
+test "documentation keeps one sentence and loses its BBCode" {
+    assert names.doc_line("Sets [param x] with [code]y[/code]. More.") == "Sets `x` with `y`."
+    assert names.doc_line("Use e.g. a [b]node[/b]. More.") == "Use e.g. a node."
+    assert names.doc_line("One line\nand another") == "One line"
+}
+
+priv const SAMPLE: str = """
+{
+  "header": {"version_full_name": "Test", "precision": "single"},
+  "global_enums": [{"name": "Error", "values": [{"name": "OK", "value": 0}, {"name": "ERR_OLD", "value": 0}]}],
+  "utility_functions": [], "builtin_classes": [], "singletons": [{"name": "Sky", "type": "Sky"}],
+  "classes": [
+    {"name": "Base", "is_refcounted": false, "is_instantiable": false},
+    {"name": "Sky", "inherits": "Base", "is_refcounted": true, "is_instantiable": true, "methods": [
+      {"name": "set_color", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 7,
+       "arguments": [{"name": "type", "type": "Color"}, {"name": "tag", "type": "StringName"}]},
+      {"name": "next", "is_vararg": false, "is_static": true, "is_virtual": false, "hash": 8,
+       "return_value": {"type": "Sky"}, "arguments": [{"name": "from", "type": "Base", "meta": "required"}]},
+      {"name": "watch", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 9,
+       "arguments": [{"name": "a", "type": "Callable"}, {"name": "b", "type": "Callable"}]},
+      {"name": "_draw", "is_vararg": false, "is_static": false, "is_virtual": true}
+    ]}
+  ]
+}
+
+"""
+
+test "a class renders its methods, and what it cannot render is counted" {
+    let api: bloodot_bindgen.api.Api = std.json.decode(SAMPLE)?
+    let (files, coverage) = render.render(api, false)
+    let sky = files[2].text
+    assert files[2].path == "src/classes/sky.blood"
+    assert sky.contains("pub fn Sky.set_color(this: Sky, r#type: bloodot.Color, tag: str) needs { Godot } { call_void(")
+    assert sky.contains("\"m Sky set_color 7 2n>v\", this.o, [r#type.word(0u64), r#type.word(1u64)], [tag])")
+    assert sky.contains("pub fn Sky.next(r#from: Base) -> Option<Ref<Sky>> needs { Godot } { call_ref(")
+    assert sky.contains("pub fn Sky.new() -> Ref<Sky>")
+    assert sky.contains("pub fn Sky.singleton() -> Sky")
+    assert sky.contains("pub fn Sky.as_base(this: Sky) -> Base")
+    assert sky.contains("// Not generated: watch (Callable)")
+    assert files[0].text.contains("pub const Error.ErrOld: Error = .Ok")
+
+    assert coverage.methods == 3u64 && coverage.generated == 2u64
+    assert coverage.virtual_methods == 1u64
+    assert coverage.missing_total == 1u64 && coverage.missing[0].method == "Sky.watch"
+    assert coverage.missing_by_type[0].methods == 1u64
+}
