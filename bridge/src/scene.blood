@@ -1,0 +1,178 @@
+/// `scene.*`: reading and changing the scene tree through Godot's own reflection.
+namespace bloodot_bridge
+
+/// A tree reply stops growing here and says `truncated`.
+const MAX_TREE_NODES: u64 = 5000u64
+const DEFAULT_TREE_DEPTH: u64 = 64u64
+
+/// `PROPERTY_USAGE_STORAGE | EDITOR | SCRIPT_VARIABLE`: what a scene file or the inspector shows.
+const USAGE_SHOWN: i64 = 4102
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TreeParams {
+    path: str = "/root"
+    depth: u64 = 64u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PropertiesParams { path: str, names: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SetParams { path: str, name: str, value: std.json.Value }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CallParams { path: str, method: str, args: Option<Vec<std.json.Value>> = .None }
+
+/// Decodes a request's `params`; a request without any decodes `{}`.
+pub fn params_of<T: std.Json>(params: Option<str>) -> T fails { jsonrpc.RpcError } {
+    try { std.json.decode(params ?? "{}")? } catch {
+        e => fail jsonrpc.RpcError.invalid_params(e.format()),
+    }
+}
+
+pub fn scene_tree_reply(params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let p: TreeParams = params_of(params)?
+    let start = find_node(p.path)?
+    let left = MAX_TREE_NODES
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("root")
+    let depth = if p.depth < DEFAULT_TREE_DEPTH { p.depth } else { DEFAULT_TREE_DEPTH }
+    write_node(start, mut w, depth, mut left)
+    w.field_bool("truncated", left == 0u64)
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_node(node: GodotValue, mut w: std.json.Writer, depth: u64, mut left: u64) needs { Native } {
+    if left > 0u64 { left = left - 1u64 }
+    let count = node.ask("get_child_count", []).as_int()
+    w.begin_object()
+    w.field_str("name", node.ask("get_name", []).text())
+    w.field_str("class", node.ask("get_class", []).text())
+    w.field_str("path", node.ask("get_path", []).text())
+    w.field_i64("child_count", count)
+    w.key("children")
+    w.begin_array()
+    if depth > 0u64 {
+        for i in 0..count {
+            if left == 0u64 { break }
+            write_node(node.ask("get_child", [int_value(i)]), mut w, depth - 1u64, mut left)
+        }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+pub fn scene_properties_reply(params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let p: PropertiesParams = params_of(params)?
+    let node = find_node(p.path)?
+    let known = property_names(node, p.names is .None)
+    let names = match p.names {
+        .None => known,
+        .Some(wanted) => {
+            for n in wanted {
+                if !has_name(known, n) { fail no_property(node, n) }
+            }
+            wanted
+        },
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("path", p.path)
+    w.field_str("class", node.ask("get_class", []).text())
+    w.key("properties")
+    w.begin_object()
+    for n in names {
+        w.key(n)
+        node.ask("get", [text_value(n)]).write(mut w)
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// Godot ignores a value it cannot convert, so the reply carries the value the node has now.
+pub fn scene_set_reply(params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let p: SetParams = params_of(params)?
+    let node = find_node(p.path)?
+    if !has_name(property_names(node, false), p.name) { fail no_property(node, p.name) }
+    let value = read(p.value)?
+    let before = Native.trap_count()
+    let _ = node.ask("set", [text_value(p.name), value])
+    refuse_trap(before)?
+    value_reply(node.ask("get", [text_value(p.name)]))
+}
+
+pub fn scene_call_reply(params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let p: CallParams = params_of(params)?
+    let node = find_node(p.path)?
+    let args: Vec<GodotValue> = []
+    if p.args is .Some(list) {
+        for a in list { args.push(read(a)?) }
+    }
+    let before = Native.trap_count()
+    let result = try { node.call(p.method, args)? } catch {
+        CallRefused { kind, argument } => fail call_refused(node, p.method, kind, argument),
+    }
+    refuse_trap(before)?
+    value_reply(result)
+}
+
+priv fn value_reply(v: GodotValue) -> str needs { Native } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("value")
+    v.write(mut w)
+    w.end_object()
+    w.finish()
+}
+
+/// Fails if Blood code trapped since `before`: Godot itself reports such a call as a success.
+priv fn refuse_trap(before: u64) needs { Native } fails { jsonrpc.RpcError } {
+    if Native.trap_count() == before { return () }
+    let view = no_event()
+    let seq = Native.last_trap()
+    let _ = Native.read_event(seq, mut view)
+    let at = "${text_of(view.text[0])}.${text_of(view.text[1])}"
+    fail failure("trap", "${at} trapped (event ${seq}): ${text_of(view.text[2])}")
+}
+
+priv fn call_refused(node: GodotValue, method: str, kind: i32, argument: i32) -> jsonrpc.RpcError needs { Native } {
+    let class = node.ask("get_class", []).text()
+    match kind {
+        1i32 => failure("no_method", "${class} has no method `${method}`"),
+        2i32 => failure("bad_arguments", "argument ${argument} of ${class}.${method} has the wrong type"),
+        3i32 => failure("bad_arguments", "too many arguments for ${class}.${method}"),
+        4i32 => failure("bad_arguments", "too few arguments for ${class}.${method}"),
+        _ => failure("call_failed", "Godot refused to call ${class}.${method}"),
+    }
+}
+
+priv fn no_property(node: GodotValue, name: str) -> jsonrpc.RpcError needs { Native } {
+    failure("no_property", "${node.ask("get_class", []).text()} has no property `${name}`")
+}
+
+/// Every property, or only the ones a scene file or the inspector shows. Never group headings.
+priv fn property_names(node: GodotValue, shown: bool) -> Vec<str> needs { Native } {
+    let list = node.ask("get_property_list", [])
+    let names: Vec<str> = []
+    for i in 0..list.ask("size", []).as_int() {
+        let entry = list.at(i)
+        let usage = entry.ask("get", [text_value("usage")]).as_int()
+        // Category, group and subgroup headings.
+        if (usage & 448) != 0 { continue }
+        if shown && (usage & USAGE_SHOWN) == 0 { continue }
+        names.push(entry.ask("get", [text_value("name")]).text())
+    }
+    names
+}
+
+priv fn has_name(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}

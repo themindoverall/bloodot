@@ -11,6 +11,10 @@ pub enum Args {
         /// The glue package to write, a folder beside it.
         @cli.Command(short: "o")
         out: str,
+        /// Include the dev bridge, which lets another process control the game. Never for release.
+        bridge: bool,
+        /// With --bridge, the build hash the game reports to a client.
+        build_hash: Option<str>,
         /// Write nothing; exit 1 if the glue is out of date.
         check: bool,
         /// Print one JSON object.
@@ -40,7 +44,14 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         cli.run<Args>() { args =>
             match args {
-                .Gen { game, out, check, json } => gen_verb(game, out, check, json),
+                .Gen { game, out, bridge, build_hash, check, json } => {
+                    if build_hash is .Some && !bridge {
+                        std.sys.Stdio.eprintln("error[usage]: --build-hash needs --bridge")
+                        return EXIT_USAGE
+                    }
+                    let hash: Option<str> = if bridge { .Some(build_hash ?? "dev") } else { .None }
+                    gen_verb(game, out, hash, check, json)
+                },
             }
         }
     }
@@ -48,9 +59,9 @@ pub fn main() -> u8 {
 
 priv struct Failure { exit: u8, code: str, message: str }
 
-priv fn gen_verb(game: str, out: str, check: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn gen_verb(game: str, out: str, bridge_hash: Option<str>, check: bool, json: bool) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let report = GenReport { ok: true, classes: [], changed: [], diagnostics: [] }
-    let exit = try { generate(game, out, check, mut report)? } catch {
+    let exit = try { generate(game, out, bridge_hash, check, mut report)? } catch {
         Failure { exit, code, message } => {
             report.ok = false
             report.diagnostics.push(Diagnostic { code, message })
@@ -69,10 +80,16 @@ priv fn gen_verb(game: str, out: str, check: bool, json: bool) -> u8 needs { std
 }
 
 priv fn generate(
-    game: str, out: str, check: bool, mut report: GenReport,
+    game: str, out: str, bridge_hash: Option<str>, check: bool, mut report: GenReport,
 ) -> u8 needs { std.sys.Fs, std.sys.Process } fails { Failure } {
     let glue = std.path.normalize(out)
     let package = gen.package_name(glue)
+    let bridge: Option<gen.Bridge> = match bridge_hash {
+        .None => .None,
+        .Some(hash) => try { .Some(gen.Bridge.new(hash)?) } catch {
+            e => fail Failure { exit: EXIT_USAGE, code: e.code(), message: e.message() },
+        },
+    }
     if !check { ensure_loadable(glue, package)? }
     let names = definition_names(game)?
     let classes = try { gen.discover(game, names)? } catch {
@@ -81,8 +98,8 @@ priv fn generate(
     for c in classes { report.classes.push(c.path.clone()) }
 
     let files = [
-        ("${glue}/package.blood", gen.manifest(package, game)),
-        ("${glue}/src/glue.blood", gen.render(package, classes)),
+        ("${glue}/package.blood", gen.manifest(package, game, bridge is .Some)),
+        ("${glue}/src/glue.blood", gen.render(package, classes, bridge)),
     ]
     try {
         for f in files {
@@ -95,7 +112,7 @@ priv fn generate(
         std.sys.IoError { .. } => fail Failure { exit: EXIT_FAILED, code: "io_error", message: "cannot write `${glue}`" },
     }
     if check && report.changed.len() > 0 {
-        fail Failure { exit: EXIT_FAILED, code: "stale_glue", message: "`${glue}` is out of date: run `bloodot gen ${game} -o ${glue}`" }
+        fail Failure { exit: EXIT_FAILED, code: "stale_glue", message: "`${glue}` is out of date: run the same `bloodot gen` without --check" }
     }
     EXIT_OK
 }

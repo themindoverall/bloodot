@@ -1,0 +1,203 @@
+/// `state.*`: the private state of Blood nodes, as JSON.
+///
+/// A class takes part by deriving `std.Json` beside `bloodot.Class`. A snapshot holds no pointer,
+/// handle or box id: a node is its path, and its state is what `std.Json` writes.
+namespace bloodot_bridge
+
+pub const SNAPSHOT_FORMAT: str = "bloodot.state"
+pub const SNAPSHOT_VERSION: u64 = 1u64
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct NodeParams { path: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RestoreParams { snapshot: Snapshot }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Snapshot {
+    format: str
+    version: u64
+    build_hash: str
+    nodes: Vec<NodeState>
+    skipped: Vec<Skipped>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct NodeState { path: str, class: str, @std.Json(raw) state: str }
+
+/// A Blood node whose state a snapshot does not hold. `path` is empty outside the tree.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Skipped { path: str, class: str, reason: str }
+
+@derive(std.Json)
+priv struct Restored {
+    restored: u64
+    /// Whether the snapshot came from this very build.
+    same_build: bool
+    /// Nodes whose state had fields this build lacks, or lacked fields that then took defaults.
+    adapted: Vec<str>
+    /// Live Blood nodes the snapshot does not mention; they keep their state.
+    untouched: Vec<str>
+}
+
+/// One live Blood node.
+priv struct LiveNode { inst: u64, path: str, class: str }
+
+priv enum Read {
+    State { json: str }
+    /// A slug and a sentence.
+    Refused { code: str, why: str }
+}
+
+priv fn read_state(inst: u64, class: str) -> Read needs { Native } {
+    if Native.instance_disabled(inst) != 0u8 {
+        return .Refused { code: "node_disabled", why: "this ${class} trapped earlier, so its state is lost" }
+    }
+    let got = Native.instance_state(inst, bloodot.glue.SLOT_STATE_GET, 0u32)
+    if got == 0u32 { return .Refused { code: "trap", why: "converting ${class} to JSON trapped" } }
+    let v = GodotValue { id: got }
+    if v.is_nil() { return .Refused { code: "busy", why: "this ${class} is running a call" } }
+    if v.type_of() == TYPE_BOOL {
+        return .Refused {
+            code: "state_not_supported",
+            why: "${class} does not derive std.Json: write `@derive(bloodot.Class, std.Json)` on its struct",
+        }
+    }
+    .State { json: v.text() }
+}
+
+/// Asks the class whether it can read `json` back; `""` when it can.
+priv fn check_state(inst: u64, json: str) -> str needs { Native } {
+    let got = Native.instance_state(inst, bloodot.glue.SLOT_STATE_CHECK, text_value(json).id)
+    if got == 0u32 { return "reading it trapped" }
+    let v = GodotValue { id: got }
+    if v.type_of() != TYPE_BOOL { return v.text() }
+    if v.as_bool() { "" } else { "the class does not derive std.Json" }
+}
+
+pub fn state_get_reply(params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let p: NodeParams = params_of(params)?
+    let node = find_node(p.path)?
+    let inst = Native.instance_of(node.id)
+    if inst == 0u64 || is_bridge(inst) {
+        fail failure("not_blood_node", "`${p.path}` is a ${node.ask("get_class", []).text()}, not a Blood node")
+    }
+    let class = class_of(inst)
+    match read_state(inst, class) {
+        .Refused { code, why } => fail failure(code, why),
+        .State { json } => std.json.encode(NodeState { path: p.path, class, state: json }),
+    }
+}
+
+pub fn snapshot_reply(build_hash: str) -> str needs { Native } {
+    let shot = Snapshot {
+        format: SNAPSHOT_FORMAT.clone(), version: SNAPSHOT_VERSION, build_hash: build_hash.clone(), nodes: [], skipped: [],
+    }
+    for n in live_nodes() {
+        let path = n.path.clone()
+        let class = n.class.clone()
+        if path == "" {
+            shot.skipped.push(Skipped { path, class, reason: "not_in_tree" })
+            continue
+        }
+        match read_state(n.inst, class) {
+            .Refused { code, .. } => shot.skipped.push(Skipped { path, class, reason: code }),
+            .State { json } => {
+                // JSON has no NaN or infinity, for one: never hand out what cannot be restored.
+                if check_state(n.inst, json) == "" {
+                    shot.nodes.push(NodeState { path, class, state: json })
+                } else {
+                    shot.skipped.push(Skipped { path, class, reason: "not_restorable" })
+                }
+            },
+        }
+    }
+    std.json.encode(shot)
+}
+
+/// Checks everything first, so a snapshot that does not fit changes nothing.
+pub fn restore_reply(params: Option<str>, build_hash: str) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let shot = params_of<RestoreParams>(params)?.snapshot
+    if shot.format != SNAPSHOT_FORMAT || shot.version != SNAPSHOT_VERSION {
+        fail failure(
+            "snapshot_version",
+            "this build restores ${SNAPSHOT_FORMAT} version ${SNAPSHOT_VERSION}, not ${shot.format} version ${shot.version}",
+        )
+    }
+    let live: Map<str, LiveNode> = Map.new()
+    for n in live_nodes() { if n.path != "" { live.insert(n.path.clone(), n.clone()) } }
+
+    let problems: Vec<str> = []
+    let targets: Vec<u64> = []
+    let seen: Set<str> = Set.new()
+    for n in shot.nodes {
+        if !seen.insert(n.path.clone()) {
+            problems.push("${n.path}: listed twice")
+            continue
+        }
+        let .Some(there) = live.get_cloned(n.path) else {
+            problems.push("${n.path}: no Blood node is there")
+            continue
+        }
+        if there.class != n.class {
+            problems.push("${n.path}: is a ${there.class}, not a ${n.class}")
+            continue
+        }
+        match read_state(there.inst, there.class) {
+            .Refused { why, .. } => problems.push("${n.path}: ${why}"),
+            .State { .. } => {
+                let why = check_state(there.inst, n.state)
+                if why == "" { targets.push(there.inst) } else { problems.push("${n.path}: ${why}") }
+            },
+        }
+    }
+    if problems.len() > 0 {
+        fail failure("restore_refused", "nothing was restored: ${std.text.join(problems, "; ")}")
+    }
+
+    let adapted: Vec<str> = []
+    for i in 0u64..targets.len() {
+        let got = Native.instance_state(targets[i], bloodot.glue.SLOT_STATE_SET, text_value(shot.nodes[i].state).id)
+        // CHECK ran the same conversion on the same text, so this cannot differ.
+        let done = GodotValue { id: got }
+        if !done.as_bool() {
+            fail failure("restore_failed", "${shot.nodes[i].path} refused its state after accepting it; ${i} nodes were already restored")
+        }
+        if read_state(targets[i], shot.nodes[i].class) is .State { json } {
+            if compact(json) != compact(shot.nodes[i].state) { adapted.push(shot.nodes[i].path.clone()) }
+        }
+    }
+    let untouched = [path.clone() for path in live.keys() if !seen.contains(path)]
+    untouched.sort()
+    std.json.encode(Restored { restored: targets.len(), same_build: shot.build_hash == build_hash, adapted, untouched })
+}
+
+/// JSON text without the spacing a client may have added.
+priv fn compact(json: str) -> str {
+    try { std.json.Value.parse(json)?.encode() } catch { _ => json.clone() }
+}
+
+/// Every live Blood node but the bridge's own, sorted by path, then class.
+priv fn live_nodes() -> Vec<LiveNode> needs { Native } {
+    let out: Vec<LiveNode> = []
+    let inst = Native.next_instance(0u64)
+    while inst != 0u64 {
+        if !is_bridge(inst) {
+            let node = GodotValue { id: Native.instance_object(inst) }
+            let inside = node.ask("is_inside_tree", []).as_bool()
+            let path = if inside { node.ask("get_path", []).text() } else { "" }
+            out.push(LiveNode { inst, path, class: class_of(inst) })
+        }
+        inst = Native.next_instance(inst)
+    }
+    out.sort_by_key() { n => "${n.path}\n${n.class}" }
+    out
+}
+
+priv fn class_of(inst: u64) -> str needs { Native } { text_of(Native.instance_class(inst)) }
+priv fn is_bridge(inst: u64) -> bool needs { Native } { class_of(inst) == BRIDGE_CLASS }

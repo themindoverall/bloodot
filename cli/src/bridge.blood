@@ -1,0 +1,347 @@
+/// The client of BloodotBridge: drives a running game over its Unix socket.
+///
+/// One call per bridge method, each waiting for its answer. `bridge_game.blood` starts a game to
+/// talk to. The protocol is described in docs/decisions/20261222-015-bloodot-bridge.md.
+namespace bloodot_cli.bridge
+
+pub const PROTOCOL: u64 = 1u64
+
+/// Why a call failed. `code` is stable: `no_node`, `trap`, `state_not_supported`, `not_exact` and
+/// the like from the game, or `disconnected`, `timed_out`, `protocol`, `unauthorized`,
+/// `too_large`, `no_method_rpc`, `invalid_params` from the connection.
+@derive(std.Eq, std.Show)
+pub struct BridgeError { pub code: str, pub message: str }
+
+pub struct Client {
+    /// -1 once closed.
+    priv raw: i32
+    priv poller: std.sys.Poller
+    priv input: std.bytes.Bytes
+    priv next_id: i64
+    /// How long one answer may take.
+    pub timeout_ns: u64
+    pub hello: Hello
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Hello {
+    pub protocol: u64
+    pub build_hash: str
+    pub godot: str
+    pub nonce: str
+    /// `deterministic` or `interactive`.
+    pub mode: str
+    /// Whether steps are exact.
+    pub exact: bool
+    pub physics_ticks_per_second: i64
+    pub physics_ticks: u64
+    pub process_frames: u64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Node {
+    pub name: str
+    pub class: str
+    pub path: str
+    pub child_count: i64
+    pub children: Vec<Node>
+}
+
+@derive(std.Json)
+pub struct Tree {
+    pub root: Node
+    /// The tree was too large to send whole.
+    pub truncated: bool
+}
+
+@derive(std.Json)
+pub struct Properties {
+    pub path: str
+    pub class: str
+    /// Godot values as `bridge/src/value.blood` writes them.
+    pub properties: Map<str, std.json.Value>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Stepped {
+    pub physics_ticks: u64
+    pub process_frames: u64
+    pub exact: bool
+    /// The game itself has paused its tree.
+    pub paused: bool
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct NodeState {
+    pub path: str
+    pub class: str
+    /// The state's JSON text.
+    @std.Json(raw)
+    pub state: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Skipped { pub path: str, pub class: str, pub reason: str }
+
+/// The Blood state of a game. Plain JSON, so it can be kept in a file.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Snapshot {
+    pub format: str
+    pub version: u64
+    pub build_hash: str
+    pub nodes: Vec<NodeState>
+    /// Blood nodes whose state is not in `nodes`, and why.
+    pub skipped: Vec<Skipped>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Restored {
+    pub restored: u64
+    pub same_build: bool
+    /// Nodes whose class has gained or lost fields since the snapshot.
+    pub adapted: Vec<str>
+    /// Blood nodes the snapshot does not mention.
+    pub untouched: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Event {
+    Log { seq: u64, tick: u64, level: str, message: str, source: Option<str> }
+    Trap { seq: u64, tick: u64, class: str, node: str, call: str, slot: u64, code: i64, message: str }
+    Signal { seq: u64, tick: u64, class: str, node: str, signal: str, args: Vec<std.json.Value> }
+}
+
+@derive(std.Json)
+pub struct Events {
+    pub events: Vec<Event>
+    /// The `since` of the following read.
+    pub next: u64
+    /// Events that were lost before this read.
+    pub dropped: u64
+}
+
+@derive(std.Json)
+priv struct HelloParams { nonce: str }
+@derive(std.Json)
+priv struct TreeParams { path: str, depth: u64 }
+@derive(std.Json)
+priv struct PathParams { path: str }
+@derive(std.Json)
+priv struct PropertiesParams { path: str, names: Vec<str> }
+@derive(std.Json)
+priv struct SetParams { path: str, name: str, value: std.json.Value }
+@derive(std.Json)
+priv struct CallParams { path: str, method: str, args: Vec<std.json.Value> }
+@derive(std.Json)
+priv struct StepParams { count: u64 }
+@derive(std.Json)
+priv struct RestoreParams { snapshot: Snapshot }
+@derive(std.Json)
+priv struct EventsParams { since: u64, kinds: Vec<str> }
+@derive(std.Json)
+priv struct QuitParams { code: u64 }
+@derive(std.Json)
+priv struct Nothing {}
+@derive(std.Json)
+priv struct ValueReply { value: std.json.Value }
+@derive(std.Json)
+priv struct ErrorData { code: str }
+
+/// Connects and says hello. Fails `unauthorized` when the nonce is wrong.
+pub fn Client.connect(
+    socket: str, nonce: str, timeout_ns: u64,
+) -> Client needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let c = Client.open(socket, timeout_ns)?
+    c.hello = try { c.request("session.hello", HelloParams { nonce: nonce.clone() })? } catch {
+        BridgeError { code, message } => {
+            c.close()
+            fail BridgeError { code, message }
+        },
+    }
+    if c.hello.protocol != PROTOCOL {
+        c.close()
+        fail BridgeError { code: "protocol", message: "the game speaks bridge protocol ${c.hello.protocol}, not ${PROTOCOL}" }
+    }
+    c
+}
+
+/// Connects without saying hello, for tests of the connection itself.
+pub fn Client.open(
+    socket: str, timeout_ns: u64,
+) -> Client needs { std.sys.Unix, std.sys.Net, std.sys.Poll } fails { BridgeError } {
+    try {
+        let poller = std.sys.Poll.open()?
+        let raw = std.os.into_raw(std.sys.Unix.connect(socket)?)
+        std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Readable))?
+        Client {
+            raw, poller, input: std.bytes.Bytes.new(), next_id: 0, timeout_ns,
+            hello: Hello {
+                protocol: 0u64, build_hash: "", godot: "", nonce: "", mode: "", exact: false,
+                physics_ticks_per_second: 0, physics_ticks: 0u64, process_frames: 0u64,
+            },
+        }
+    } catch { std.sys.IoError { kind, .. } => fail disconnected("cannot connect to `${socket}`: ${kind.message()}") }
+}
+
+/// Hangs up. Calling it again does nothing.
+pub fn Client.close(mut c: Client) needs { std.sys.Net, std.sys.Poll } {
+    if c.raw < 0i32 { return () }
+    std.sys.Net.close_quiet(std.os.from_raw(c.raw))
+    c.raw = -1i32
+    try { std.sys.Poll.close(mut c.poller)? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn Client.tree(mut c: Client, path: str, depth: u64) -> Tree needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("scene.tree", TreeParams { path: path.clone(), depth })?
+}
+
+pub fn Client.properties(mut c: Client, path: str, names: [str]) -> Properties needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("scene.properties", PropertiesParams { path: path.clone(), names: names.to_vec() })?
+}
+
+/// Every property the inspector shows.
+pub fn Client.all_properties(mut c: Client, path: str) -> Properties needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("scene.properties", PathParams { path: path.clone() })?
+}
+
+/// Sets a property and returns the value the node then has. Godot ignores a value of the wrong
+/// type, so compare the two when it matters.
+pub fn Client.set(mut c: Client, path: str, name: str, value: std.json.Value) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let r: ValueReply = c.request("scene.set", SetParams { path: path.clone(), name: name.clone(), value: value.clone() })?
+    r.value
+}
+
+pub fn Client.call(mut c: Client, path: str, method: str, args: [std.json.Value]) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let r: ValueReply = c.request("scene.call", CallParams { path: path.clone(), method: method.clone(), args: args.to_vec() })?
+    r.value
+}
+
+/// The private state of a Blood node, decoded as `T`: the class's own struct, or part of it.
+pub fn Client.state<T: std.Json>(mut c: Client, path: str) -> T needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let r: NodeState = c.request("state.get", PathParams { path: path.clone() })?
+    try { std.json.decode<T>(r.state)? } catch { e => fail protocol("the state of `${path}`: ${e.format()}") }
+}
+
+pub fn Client.snapshot(mut c: Client) -> Snapshot needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("state.snapshot", Nothing {})?
+}
+
+/// Restores every node of `snapshot`, or none and fails `restore_refused`.
+pub fn Client.restore(mut c: Client, snapshot: Snapshot) -> Restored needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("state.restore", RestoreParams { snapshot: snapshot.clone() })?
+}
+
+pub fn Client.step_ticks(mut c: Client, count: u64) -> Stepped needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("time.step_ticks", StepParams { count })?
+}
+
+pub fn Client.step_frames(mut c: Client, count: u64) -> Stepped needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("time.step_frames", StepParams { count })?
+}
+
+/// Lets an interactive game run freely again after a step.
+pub fn Client.resume(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let _: Nothing = c.request("time.resume", Nothing {})?
+}
+
+/// Events after `since`, of the given kinds: `log`, `trap`, `signal`.
+pub fn Client.events(mut c: Client, since: u64, kinds: [str]) -> Events needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.request("events.read", EventsParams { since, kinds: kinds.to_vec() })?
+}
+
+/// Ends the game with an exit code.
+pub fn Client.quit(mut c: Client, code: u8) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let _: Nothing = c.request("session.quit", QuitParams { code: code.to_u64() })?
+}
+
+// -------- the connection --------
+
+/// Sends one request and decodes its result.
+pub fn Client.request<P: std.Json, R: std.Json>(
+    mut c: Client, method: str, params: P,
+) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.next_id = c.next_id + 1
+    let id = jsonrpc.Id.Int { value: c.next_id }
+    let line = std.bytes.Bytes.new()
+    try { jsonrpc.encode_request_typed_into(id, method, params, mut line)? } catch {
+        jsonrpc.Error { message, .. } => fail protocol(message),
+    }
+    line.push_byte(10u8)
+    let answer = c.exchange(line.view_of())?
+    try {
+        let response = jsonrpc.parse_response(answer)?
+        if response.error() is .Some(e) { fail refused(e) }
+        if response.id != id { fail protocol("the game answered another request") }
+        response.decode_result<R>()?
+    } catch {
+        jsonrpc.Error { message, .. } => fail protocol("${method}: ${message}"),
+        BridgeError { code, message } => fail BridgeError { code, message },
+    }
+}
+
+/// Sends bytes as they are and returns the next line of answer.
+pub fn Client.exchange(mut c: Client, bytes: [u8]) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    if c.raw < 0i32 { fail disconnected("the connection is closed") }
+    let fd = std.os.from_raw(c.raw)
+    // A game that refuses a request may hang up before reading all of it; its answer still counts.
+    let sent = try {
+        std.sys.Net.send(fd, bytes)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let answer = read_line(fd, mut c, sent)
+    let _ = std.os.into_raw(move fd)
+    match answer {
+        .Ok(line) => line,
+        .Err(e) => {
+            c.close()
+            fail e
+        },
+    }
+}
+
+priv fn read_line(
+    fd: std.os.Fd, mut c: Client, sent: bool,
+) -> Result<str, BridgeError> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + c.timeout_ns
+    let scanned = 0u64
+    let ready: Vec<std.sys.PollEvent> = []
+    try {
+        while true {
+            for i in scanned..c.input.len() {
+                if c.input.byte(i) == 10u8 {
+                    let line = std.text.from_utf8_lossy(c.input.view_range(0u64, i))
+                    c.input.consume(i + 1u64)
+                    return .Ok(line)
+                }
+            }
+            scanned = c.input.len()
+            let now = std.sys.Clock.now()
+            if now >= deadline {
+                return .Err(BridgeError { code: "timed_out", message: "the game did not answer in ${c.timeout_ns / 1_000_000u64} ms" })
+            }
+            if std.sys.Poll.wait(mut c.poller, mut ready, .Some(deadline - now))? == 0u64 { continue }
+            if std.sys.Net.recv_upto(fd, mut c.input, 65536u64)? == 0u64 {
+                return .Err(disconnected(if sent { "the game hung up" } else { "the game stopped reading" }))
+            }
+        }
+        .Err(protocol("unreachable"))
+    } catch { std.sys.IoError { kind, .. } => .Err(disconnected("the connection broke: ${kind.message()}")) }
+}
+
+priv fn refused(e: jsonrpc.RpcError) -> BridgeError {
+    let code = match e.code {
+        -32001i32 => "unauthorized",
+        -32002i32 => "too_large",
+        jsonrpc.ERR_METHOD_NOT_FOUND => "method_not_found",
+        jsonrpc.ERR_INVALID_PARAMS => "invalid_params",
+        _ => match e.data {
+            .Some(data) => try { std.json.decode<ErrorData>(data)?.code } catch { _ => "protocol" },
+            .None => "protocol",
+        },
+    }
+    BridgeError { code, message: e.message.clone() }
+}
+
+priv fn disconnected(why: str) -> BridgeError { BridgeError { code: "disconnected", message: why.clone() } }
+priv fn protocol(why: str) -> BridgeError { BridgeError { code: "protocol", message: why.clone() } }

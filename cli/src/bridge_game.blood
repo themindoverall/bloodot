@@ -1,0 +1,147 @@
+/// Starting a game with a bridge, and ending it whatever happens.
+namespace bloodot_cli.bridge
+
+/// How to start a game built with `bloodot gen --bridge`.
+pub struct Launch {
+    /// The folder of `project.godot`.
+    pub project: str
+    pub godot: str = "godot"
+    /// Stepped exactly, or running freely.
+    pub deterministic: bool = true
+    /// For a deterministic game, its `physics/common/physics_ticks_per_second`.
+    pub ticks_per_second: u64 = 60u64
+    /// A deterministic game ends itself after this long without a request.
+    pub lease_ms: u64 = 30_000u64
+    /// How long the game may take to start, and to answer.
+    pub timeout_ns: u64 = 20_000_000_000u64
+    pub args: Vec<str> = ["--headless"]
+    /// Environment variables to add or replace.
+    pub env: Vec<(str, str)> = []
+}
+
+/// A running game and the connection to it. `with_game` makes one.
+pub struct Game {
+    pub client: Client
+    pub socket: str
+    pub nonce: str
+    priv child: std.sys.IoChild
+    /// A private folder for the socket and the log.
+    priv folder: str
+}
+
+/// Starts a game, runs `body` with it, and ends it if `body` did not.
+pub fn with_game<R>(
+    launch: Launch, body: |mut Game| -> R from { body } fails E,
+) -> R needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} fails { BridgeError, E } {
+    let game = start(launch)?
+    defer end(move game)
+    body(mut game)?
+}
+
+/// Waits for the game to exit by itself.
+pub fn Game.wait(mut g: Game, timeout_ns: u64) -> std.sys.Exit fails { BridgeError } {
+    try {
+        let .Some(exit) = g.child.wait_within(timeout_ns)? else {
+            fail BridgeError { code: "timed_out", message: "the game did not exit" }
+        }
+        exit
+    } catch {
+        std.sys.IoError { kind, .. } => fail BridgeError { code: "io_error", message: kind.message() },
+        BridgeError { code, message } => fail BridgeError { code, message },
+    }
+}
+
+/// What the game has printed so far.
+pub fn Game.log(g: Game) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${g.folder}/log") ?? "" }
+
+priv fn start(launch: Launch) -> Game needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} fails { BridgeError } {
+    let nonce = random_hex()?
+    let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let folder = "${base}/bloodot-${nonce[0u64..12u64]}"
+    let socket = "${folder}/bridge"
+    let child = try {
+        std.sys.Fs.create_dir_mode(folder, 448u32)?
+        let log = std.sys.Stream.File { path: "${folder}/log" }
+        std.sys.spawn_io(command(launch, socket, nonce), std.sys.SpawnOptions {
+            stdin: .Null, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+        })?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            remove(folder)
+            fail BridgeError { code: "no_godot", message: "cannot start `${launch.godot}`: ${kind.message()} ${path}" }
+        },
+    }
+    match reach(mut child, launch, socket, nonce) {
+        .Ok(client) => Game { client, socket, nonce, child: move child, folder },
+        .Err(e) => {
+            child.abort()
+            let log = std.sys.Fs.read_text("${folder}/log") ?? ""
+            remove(folder)
+            fail BridgeError { code: e.code, message: "${e.message}\n${log}" }
+        },
+    }
+}
+
+priv fn command(launch: Launch, socket: str, nonce: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(launch.godot)
+    cmd.args = launch.args.clone()
+    if launch.deterministic {
+        cmd.args.push("--fixed-fps")
+        cmd.args.push("${launch.ticks_per_second}")
+    }
+    cmd.args.push("--path")
+    cmd.args.push(launch.project.clone())
+    let env: Map<str, str> = Map.new()
+    for v in std.sys.Env.vars() { env.insert(v.0.clone(), v.1.clone()) }
+    env.insert("BLOODOT_BRIDGE_SOCKET", socket.clone())
+    env.insert("BLOODOT_BRIDGE_NONCE", nonce.clone())
+    env.insert("BLOODOT_BRIDGE_MODE", if launch.deterministic { "deterministic" } else { "interactive" })
+    env.insert("BLOODOT_BRIDGE_LEASE_MS", "${launch.lease_ms}")
+    for v in launch.env { env.insert(v.0.clone(), v.1.clone()) }
+    cmd.env = .Some(["${name}=${env.get(name) ?? ""}" for name in env.keys()])
+    cmd
+}
+
+/// Connects as soon as the game listens.
+priv fn reach(
+    mut child: std.sys.IoChild, launch: Launch, socket: str, nonce: str,
+) -> Result<Client, BridgeError> needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + launch.timeout_ns
+    try {
+        while std.sys.Clock.now() < deadline {
+            // Also the pause between attempts.
+            if child.wait_within(2_000_000u64)? is .Some(exit) {
+                return .Err(BridgeError { code: "game_exited", message: "the game exited before its bridge started: ${exit}" })
+            }
+            if std.sys.Fs.exists(socket)? { return .Ok(Client.connect(socket, nonce, launch.timeout_ns)?) }
+        }
+        .Err(BridgeError { code: "timed_out", message: "the game opened no bridge: was its glue made with `bloodot gen --bridge`?" })
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(BridgeError { code: "io_error", message: kind.message() }),
+        BridgeError { code, message } => .Err(BridgeError { code, message }),
+    }
+}
+
+priv fn end(move g: Game) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
+    let Game { client, child, folder, .. } = move g
+    client.close()
+    child.abort()
+    remove(folder)
+}
+
+priv fn remove(folder: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(folder)? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn random_hex() -> str needs { std.sys.Random } fails { BridgeError } {
+    let random = try { std.sys.Random.bytes(16u64)? } catch {
+        std.os.Errno { .. } => fail BridgeError { code: "io_error", message: "the system gave no random bytes" },
+    }
+    let out = std.bytes.Bytes.new()
+    for b in random { out.push_hex(b.to_u64(), 2u64, .Lower) }
+    std.text.from_utf8_lossy(out.view_of())
+}

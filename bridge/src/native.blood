@@ -1,0 +1,64 @@
+/// The C half of the bridge, `csrc/bridge_c.c`.
+///
+/// Godot values are ids into a table that lives for one request: `reset_values` frees them all, so
+/// a request that fails or traps leaks nothing. Id 0 means no value.
+namespace bloodot_bridge
+
+pub extern service Native {
+    fn install(class_id: u32) -> u8 = "bloodot_bridge_install"
+    fn server() -> u64 = "bloodot_bridge_server"
+    fn set_server(handle: u64) = "bloodot_bridge_set_server"
+    /// Runs the server from the frame callback, where it may block.
+    fn set_parks(on: u8) = "bloodot_bridge_set_parks"
+    fn set_stopping() = "bloodot_bridge_set_stopping"
+    fn tick() -> u64 = "bloodot_bridge_tick"
+
+    fn reset_values() = "bloodot_bridge_reset_values"
+    fn new_nil() -> u32 = "bloodot_bridge_new_nil"
+    fn new_bool(v: u8) -> u32 = "bloodot_bridge_new_bool"
+    fn new_int(v: i64) -> u32 = "bloodot_bridge_new_int"
+    fn new_float(v: f64) -> u32 = "bloodot_bridge_new_float"
+    fn new_str(v: [u8]) -> u32 = "bloodot_bridge_new_str"
+    fn type_of(v: u32) -> i32 = "bloodot_bridge_type"
+    fn get_bool(v: u32) -> u8 = "bloodot_bridge_get_bool"
+    fn get_int(v: u32) -> i64 = "bloodot_bridge_get_int"
+    fn get_float(v: u32) -> f64 = "bloodot_bridge_get_float"
+    fn get_text(v: u32, mut buf: [u8]) -> u64 = "bloodot_bridge_get_text"
+    fn call(self_value: u32, method: [u8], args: [u32], mut error: i32, mut argument: i32) -> u32 = "bloodot_bridge_call"
+    fn construct(ty: i32, args: [u32]) -> u32 = "bloodot_bridge_construct"
+    fn at(v: u32, index: i64) -> u32 = "bloodot_bridge_at"
+    fn to_source(v: u32) -> u32 = "bloodot_bridge_to_source"
+    fn from_source(text: [u8]) -> u32 = "bloodot_bridge_from_source"
+    fn singleton(name: [u8]) -> u32 = "bloodot_bridge_singleton"
+
+    fn next_instance(inst: u64) -> u64 = "bloodot_bridge_next_instance"
+    fn instance_of(v: u32) -> u64 = "bloodot_bridge_instance_of"
+    fn instance_object(inst: u64) -> u32 = "bloodot_bridge_instance_object"
+    fn instance_class(inst: u64) -> u32 = "bloodot_bridge_instance_class"
+    fn instance_disabled(inst: u64) -> u8 = "bloodot_bridge_instance_disabled"
+    fn instance_state(inst: u64, slot: u32, arg: u32) -> u32 = "bloodot_bridge_instance_state"
+
+    /// The bridge's one Godot `Logger`, or nil.
+    fn logger() -> u32 = "bloodot_bridge_logger"
+    fn last_event() -> u64 = "bloodot_bridge_last_event"
+    fn trap_count() -> u64 = "bloodot_bridge_trap_count"
+    fn last_trap() -> u64 = "bloodot_bridge_last_trap"
+    fn read_event(seq: u64, mut out: EventView) -> u8 = "bloodot_bridge_read_event"
+
+    fn wait(fd: i32, writing: u8, timeout_ms: i32) = "bloodot_bridge_wait"
+    fn make_private(path: [u8]) -> u8 = "bloodot_bridge_make_private"
+}
+
+/// `EventView` in `bridge_c.c`; `text` and `args` are value ids.
+@repr(C)
+@derive(Copy)
+pub struct EventView {
+    pub tick: u64
+    pub kind: i32
+    pub code: i32
+    pub slot: u32
+    pub arg_count: u32
+    /// Class, name, message, node, source.
+    pub text: [u32; 5]
+    pub args: [u32; 8]
+}

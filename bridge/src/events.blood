@@ -1,0 +1,102 @@
+/// `events.read`: what was logged, trapped and emitted, in order.
+namespace bloodot_bridge
+
+const DEFAULT_EVENTS: u64 = 256u64
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct EventsParams {
+    since: u64 = 0u64
+    max: u64 = 256u64
+    kinds: Option<Vec<str>> = .None
+}
+
+pub fn no_event() -> EventView {
+    EventView { tick: 0u64, kind: 0i32, code: 0i32, slot: 0u32, arg_count: 0u32, text: [0u32; 5], args: [0u32; 8] }
+}
+
+pub fn text_of(id: u32) -> str needs { Native } { GodotValue { id }.text() }
+
+/// Events after `since`. `next` is the `since` of the following read; `dropped` counts events
+/// that left the log before they were read.
+pub fn events_reply(params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let p: EventsParams = params_of(params)?
+    let kinds = p.kinds ?? ["log", "trap", "signal"]
+    for k in kinds {
+        if k != "log" && k != "trap" && k != "signal" {
+            fail jsonrpc.RpcError.invalid_params("`${k}` is not an event kind: use log, trap or signal")
+        }
+    }
+    let max = if p.max < DEFAULT_EVENTS { p.max } else { DEFAULT_EVENTS }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("events")
+    w.begin_array()
+    let seq = p.since
+    let dropped = 0u64
+    let count = 0u64
+    let last = Native.last_event()
+    // Older events than the log holds are gone; skip to the first that may remain.
+    if last > EVENT_CAP && seq < last - EVENT_CAP {
+        dropped = last - EVENT_CAP - seq
+        seq = last - EVENT_CAP
+    }
+    while seq < last && count < max {
+        seq = seq + 1u64
+        let view = no_event()
+        if Native.read_event(seq, mut view) == 0u8 {
+            dropped = dropped + 1u64
+            continue
+        }
+        let kind = event_kind(view.kind)
+        if !has_name(kinds, kind) { continue }
+        write_event(mut w, seq, kind, view)
+        count = count + 1u64
+    }
+    w.end_array()
+    w.field_u64("next", seq)
+    w.field_u64("dropped", dropped)
+    w.end_object()
+    w.finish()
+}
+
+/// `EVENT_CAP` in `bridge_c.c`.
+const EVENT_CAP: u64 = 4096u64
+
+priv fn event_kind(kind: i32) -> str {
+    match kind { 1i32 => "trap", 2i32 => "signal", _ => "log" }
+}
+
+priv fn write_event(mut w: std.json.Writer, seq: u64, kind: str, view: EventView) needs { Native } {
+    w.begin_object()
+    w.field_u64("seq", seq)
+    w.field_u64("tick", view.tick)
+    w.field_str("kind", kind)
+    if kind == "log" {
+        w.field_str("level", level(view.code))
+        w.field_str("message", text_of(view.text[2]))
+        let source = text_of(view.text[4])
+        if source != "" { w.field_str("source", "${text_of(view.text[1])} (${source})") }
+    } else {
+        w.field_str("class", text_of(view.text[0]))
+        w.field_str("node", text_of(view.text[3]))
+        if kind == "trap" {
+            w.field_str("call", text_of(view.text[1]))
+            w.field_u64("slot", view.slot.to_u64())
+            w.field_i64("code", view.code.to_i64())
+            w.field_str("message", text_of(view.text[2]))
+        } else {
+            w.field_str("signal", text_of(view.text[1]))
+            w.key("args")
+            w.begin_array()
+            for i in 0u64..view.arg_count.to_u64() { GodotValue { id: view.args[i] }.write(mut w) }
+            w.end_array()
+        }
+    }
+    w.end_object()
+}
+
+/// Godot's `Logger.ErrorType`, or -1 for a plain message.
+priv fn level(code: i32) -> str {
+    match code { -1i32 => "info", 1i32 => "warning", 2i32 => "script_error", 3i32 => "shader_error", _ => "error" }
+}

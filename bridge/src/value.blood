@@ -1,0 +1,275 @@
+/// Godot values, and their JSON form.
+///
+/// `null`, booleans, numbers, strings and arrays are plain JSON. Everything else is an object with
+/// one key, its Godot type: `{"Vector2":[1.0,2.0]}`, `{"Node":"/root/Main"}`,
+/// `{"Dictionary":[["key",1]]}`. What JSON can say this way, `read` turns back into the same value.
+namespace bloodot_bridge
+
+/// A Godot value that lives until the end of the request.
+@derive(Copy)
+pub struct GodotValue { pub id: u32 }
+
+const TYPE_NIL: i32 = 0i32
+const TYPE_BOOL: i32 = 1i32
+const TYPE_INT: i32 = 2i32
+const TYPE_FLOAT: i32 = 3i32
+const TYPE_STRING: i32 = 4i32
+const TYPE_STRING_NAME: i32 = 21i32
+const TYPE_NODE_PATH: i32 = 22i32
+const TYPE_OBJECT: i32 = 24i32
+const TYPE_DICTIONARY: i32 = 27i32
+const TYPE_ARRAY: i32 = 28i32
+
+/// Godot's type names, by `GDExtensionVariantType`.
+const TYPE_NAMES: [str; 39] = [
+    "Nil", "bool", "int", "float", "String", "Vector2", "Vector2i", "Rect2", "Rect2i", "Vector3", "Vector3i",
+    "Transform2D", "Vector4", "Vector4i", "Plane", "Quaternion", "AABB", "Basis", "Transform3D", "Projection",
+    "Color", "StringName", "NodePath", "RID", "Object", "Callable", "Signal", "Dictionary", "Array",
+    "PackedByteArray", "PackedInt32Array", "PackedInt64Array", "PackedFloat32Array", "PackedFloat64Array",
+    "PackedStringArray", "PackedVector2Array", "PackedVector3Array", "PackedColorArray", "PackedVector4Array",
+]
+
+/// Longer arrays and deeper nesting are cut, and say so.
+const MAX_ITEMS: i64 = 10000
+const MAX_DEPTH: u64 = 24
+
+/// How many numbers a type is made of, or 0 when it is not a short list of numbers.
+priv fn components(ty: i32) -> i64 {
+    match ty {
+        5i32 | 6i32 => 2,
+        9i32 | 10i32 => 3,
+        12i32 | 13i32 | 15i32 | 20i32 => 4,
+        _ => 0,
+    }
+}
+
+/// Why Godot refused a call: a `GDExtensionCallErrorType` and the argument it is about.
+@derive(Copy)
+pub struct CallRefused { pub kind: i32, pub argument: i32 }
+
+pub fn nil() -> GodotValue needs { Native } { GodotValue { id: Native.new_nil() } }
+pub fn bool_value(v: bool) -> GodotValue needs { Native } { GodotValue { id: Native.new_bool(if v { 1u8 } else { 0u8 }) } }
+pub fn int_value(v: i64) -> GodotValue needs { Native } { GodotValue { id: Native.new_int(v) } }
+pub fn text_value(v: str) -> GodotValue needs { Native } { GodotValue { id: Native.new_str(v) } }
+pub fn singleton(name: str) -> GodotValue needs { Native } { GodotValue { id: Native.singleton(name) } }
+
+pub fn GodotValue.type_of(v: GodotValue) -> i32 needs { Native } { Native.type_of(v.id) }
+pub fn GodotValue.is_nil(v: GodotValue) -> bool needs { Native } { v.type_of() == TYPE_NIL }
+pub fn GodotValue.as_bool(v: GodotValue) -> bool needs { Native } { Native.get_bool(v.id) != 0u8 }
+pub fn GodotValue.as_int(v: GodotValue) -> i64 needs { Native } { Native.get_int(v.id) }
+pub fn GodotValue.as_float(v: GodotValue) -> f64 needs { Native } { Native.get_float(v.id) }
+pub fn GodotValue.at(v: GodotValue, i: i64) -> GodotValue needs { Native } { GodotValue { id: Native.at(v.id, i) } }
+
+pub fn GodotValue.text(v: GodotValue) -> str needs { Native } {
+    let none = std.bytes.Bytes.new()
+    let probe = none.slice_mut(0u64, 0u64)
+    let needed = Native.get_text(v.id, mut probe)
+    if needed == 0u64 { return "" }
+    let buf = std.bytes.Bytes.zeroed(needed)
+    let out = buf.slice_mut(0u64, needed)
+    let _ = Native.get_text(v.id, mut out)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+pub fn GodotValue.call(v: GodotValue, method: str, args: [GodotValue]) -> GodotValue needs { Native } fails { CallRefused } {
+    let ids = [a.id for a in args]
+    let kind = 0i32
+    let argument = 0i32
+    let id = Native.call(v.id, method, ids, mut kind, mut argument)
+    if id == 0u32 { fail CallRefused { kind, argument } }
+    GodotValue { id }
+}
+
+/// Calls an engine method that cannot fail on a live object; a refusal gives nil.
+pub fn GodotValue.ask(v: GodotValue, method: str, args: [GodotValue]) -> GodotValue needs { Native } {
+    v.call(method, args) ?? nil()
+}
+
+pub fn GodotValue.is_class(v: GodotValue, name: str) -> bool needs { Native } {
+    v.type_of() == TYPE_OBJECT && v.ask("is_class", [text_value(name)]).as_bool()
+}
+
+// -------- writing --------
+
+pub fn GodotValue.write(v: GodotValue, mut w: std.json.Writer) needs { Native } { write_at(v, mut w, 0) }
+
+priv fn write_at(v: GodotValue, mut w: std.json.Writer, depth: u64) needs { Native } {
+    let ty = v.type_of()
+    if ty == TYPE_NIL { return w.null() }
+    if ty == TYPE_BOOL { return w.bool(v.as_bool()) }
+    if ty == TYPE_INT { return w.i64(v.as_int()) }
+    if ty == TYPE_STRING || ty == TYPE_STRING_NAME || ty == TYPE_NODE_PATH { return w.str(v.text()) }
+    if ty == TYPE_FLOAT {
+        let f = v.as_float()
+        if std.f64.is_finite(f) { return w.f64(f) }
+        let name = if f > 0.0 { "inf" } else if f < 0.0 { "-inf" } else { "nan" }
+        return tagged(mut w, "float", name)
+    }
+    if ty == TYPE_OBJECT { return write_object(v, mut w) }
+    if ty == TYPE_ARRAY && fits(v, depth) { return write_items(v, mut w, depth) }
+
+    let name = type_name(ty)
+    let parts = components(ty)
+    if parts > 0 {
+        w.begin_object()
+        w.key(name)
+        w.begin_array()
+        for i in 0..parts { write_at(v.at(i), mut w, depth + 1) }
+        w.end_array()
+        w.end_object()
+    } else if ty > TYPE_ARRAY && fits(v, depth) {
+        w.begin_object()
+        w.key(name)
+        write_items(v, mut w, depth + 1)
+        w.end_object()
+    } else if ty == TYPE_DICTIONARY && fits(v, depth) {
+        let keys = v.ask("keys", [])
+        w.begin_object()
+        w.key(name)
+        w.begin_array()
+        for i in 0..keys.ask("size", []).as_int() {
+            let key = keys.at(i)
+            w.begin_array()
+            write_at(key, mut w, depth + 1)
+            write_at(v.ask("get", [key]), mut w, depth + 1)
+            w.end_array()
+        }
+        w.end_array()
+        w.end_object()
+    } else if ty >= TYPE_DICTIONARY {
+        tagged(mut w, "cut", "${name} of ${v.ask("size", []).as_int()}")
+    } else {
+        tagged(mut w, name, GodotValue { id: Native.to_source(v.id) }.text())
+    }
+}
+
+priv fn fits(v: GodotValue, depth: u64) -> bool needs { Native } {
+    depth < MAX_DEPTH && v.ask("size", []).as_int() <= MAX_ITEMS
+}
+
+priv fn write_items(v: GodotValue, mut w: std.json.Writer, depth: u64) needs { Native } {
+    w.begin_array()
+    for i in 0..v.ask("size", []).as_int() { write_at(v.at(i), mut w, depth + 1) }
+    w.end_array()
+}
+
+/// A node is its path. Any other object is only its class: a pointer means nothing to a client.
+priv fn write_object(v: GodotValue, mut w: std.json.Writer) needs { Native } {
+    let class = v.ask("get_class", []).text()
+    if class == "" || class == "<null>" { return w.null() }
+    if v.is_class("Node") && v.ask("is_inside_tree", []).as_bool() {
+        return tagged(mut w, "Node", v.ask("get_path", []).text())
+    }
+    tagged(mut w, "Object", class)
+}
+
+priv fn tagged(mut w: std.json.Writer, name: str, text: str) {
+    w.begin_object()
+    w.field_str(name, text)
+    w.end_object()
+}
+
+priv fn type_name(ty: i32) -> str {
+    if ty >= 0i32 && ty < 39i32 { TYPE_NAMES[ty.to_u64()].clone() } else { "unknown" }
+}
+
+// -------- reading --------
+
+/// Turns JSON back into a Godot value; fails with what is wrong with it.
+pub fn read(json: std.json.Value) -> GodotValue needs { Native } fails { jsonrpc.RpcError } {
+    match json {
+        .Null => nil(),
+        .Bool { value } => bool_value(value),
+        .Str { value } => text_value(value),
+        .Number { value } => {
+            let decimal = value.text.contains(".") || value.text.contains("e") || value.text.contains("E")
+            if !decimal && json.as_i64() is .Some(whole) { return int_value(whole) }
+            let .Some(f) = json.as_f64() else { fail bad_value("number `${value.text}` is out of range") }
+            GodotValue { id: Native.new_float(f) }
+        },
+        .List { .. } => {
+            let array = GodotValue { id: Native.construct(TYPE_ARRAY, []) }
+            for i in 0..json.len() {
+                if json.at_view(i) is .Some(item) { let _ = array.ask("push_back", [read(item)?]) }
+            }
+            array
+        },
+        .Object { keys, .. } => {
+            if json.len() != 1 {
+                fail bad_value("write an object as its type: {\"Vector2\":[1,2]} or {\"Dictionary\":[[key,value]]}")
+            }
+            let name = keys[0].clone()
+            let .Some(body) = json.get_view(name) else { fail bad_value("empty object") }
+            read_tagged(name, body)?
+        },
+    }
+}
+
+priv fn read_tagged(name: str, body: std.json.Value) -> GodotValue needs { Native } fails { jsonrpc.RpcError } {
+    if name == "Node" {
+        return find_node(body.as_str() ?? "")?
+    }
+    if name == "float" {
+        let text = body.as_str() ?? ""
+        let f = if text == "nan" { std.f64.NAN } else if text == "inf" { std.f64.INFINITY } else if text == "-inf" { -std.f64.INFINITY } else {
+            fail bad_value("a float is a number, \"nan\", \"inf\" or \"-inf\"")
+        }
+        return GodotValue { id: Native.new_float(f) }
+    }
+    let ty = -1i32
+    for i in 0i32..39i32 { if TYPE_NAMES[i.to_u64()] == name { ty = i } }
+    if ty < 5i32 || ty == TYPE_OBJECT { fail bad_value("`${name}` is not a type a value can be made of") }
+
+    if ty == TYPE_DICTIONARY {
+        let out = GodotValue { id: Native.construct(TYPE_DICTIONARY, []) }
+        for i in 0..body.len() {
+            let .Some(pair) = body.at_view(i) else { fail bad_value("a Dictionary is a list of [key, value]") }
+            let .Some(key) = pair.at_view(0) else { fail bad_value("a Dictionary is a list of [key, value]") }
+            let .Some(value) = pair.at_view(1) else { fail bad_value("a Dictionary is a list of [key, value]") }
+            let _ = out.ask("set", [read(key)?, read(value)?])
+        }
+        return out
+    }
+    let made = if body is .List { .. } {
+        let items = read(body)?
+        if ty > TYPE_ARRAY {
+            Native.construct(ty, [items.id])
+        } else {
+            let parts = components(ty)
+            if parts != body.len().to_i64() { fail bad_value("`${name}` takes ${parts} numbers") }
+            let numbers = [items.at(i).id for i in 0..parts]
+            Native.construct(ty, numbers)
+        }
+    } else {
+        let source = body.as_str() ?? ""
+        let parsed = Native.from_source(source)
+        if Native.type_of(parsed) == ty { parsed } else { 0u32 }
+    }
+    if made == 0u32 { fail bad_value("this is not a ${name}") }
+    GodotValue { id: made }
+}
+
+priv fn bad_value(why: str) -> jsonrpc.RpcError { jsonrpc.RpcError.invalid_params(why.clone()) }
+
+// -------- nodes --------
+
+pub fn scene_tree() -> GodotValue needs { Native } { singleton("Engine").ask("get_main_loop", []) }
+pub fn root() -> GodotValue needs { Native } { scene_tree().ask("get_root", []) }
+
+/// The node at an absolute path.
+pub fn find_node(path: str) -> GodotValue needs { Native } fails { jsonrpc.RpcError } {
+    if path != "/root" && !path.starts_with("/root/") {
+        fail failure("no_node", "`${path}` is not an absolute node path such as /root/Main")
+    }
+    let node = root().ask("get_node_or_null", [text_value(path)])
+    if !node.is_class("Node") { fail failure("no_node", "there is no node at `${path}`") }
+    node
+}
+
+/// The data of an error, so a client can act on `code` without reading the message.
+@derive(std.Json)
+pub struct ErrorData { pub code: str }
+
+pub fn failure(code: str, message: str) -> jsonrpc.RpcError {
+    jsonrpc.RpcError.with_data(-32000i32, message.clone(), ErrorData { code: code.clone() })
+}

@@ -41,7 +41,7 @@ test "discover refuses packages the glue cannot represent" {
 }
 
 test "a presented tick commits state before the engine sees the frame" {
-    let source = render("glue", discover("game", spring_names())?)
+    let source = render("glue", discover("game", spring_names())?, .None)
     let tick = source.find("Spring.physics_process(mut s, delta)")?
     let commit = source.find_from("put(handle, move s)", tick)?
     let show = source.find("Spring.present_physics(")?
@@ -49,7 +49,7 @@ test "a presented tick commits state before the engine sees the frame" {
 }
 
 test "a class without signals or methods still renders" {
-    let source = render("glue", discover("game", ["game.a.Class_for_A"])?)
+    let source = render("glue", discover("game", ["game.a.Class_for_A"])?, .None)
     assert source.contains("game.a.A.class_spec()")
     assert source.contains("        [],\n    )\n")
 }
@@ -57,4 +57,28 @@ test "a class without signals or methods still renders" {
 test "package_name is the last folder" {
     assert package_name("testbed/fixtures_glue") == "fixtures_glue"
     assert package_name("glue/") == "glue"
+}
+
+test "only dev glue holds the bridge" {
+    let classes = discover("game", ["game.a.Class_for_A", "game.a.Json_for_A", "game.b.Class_for_B"])?
+    assert classes[0].json && !classes[1].json
+    let release = render("glue", classes, .None)
+    assert !release.contains("bridge") && !release.contains("state")
+    assert !manifest("glue", "game", false).contains("bridge")
+
+    let dev = render("glue", classes, .Some(Bridge.new("sha256:0a")?))
+    assert dev.contains("BUILD_HASH: str = \"sha256:0a\"")
+    assert dev.contains("bloodot_bridge.install(2u32)")
+    assert dev.contains("bloodot.glue.state<game.a.A>(slot, inst, ctx)")
+    assert !dev.contains("state<game.b.B>") && dev.contains("state_unsupported(ctx)")
+    assert manifest("glue", "game", true).contains("\"bloodot_bridge\", allow_ffi: true")
+}
+
+test "a build hash cannot break out of its string" {
+    for bad in ["", "a\"b", "a b", "$${x}"] {
+        assert (try {
+            let _ = Bridge.new(bad)?
+            "accepted"
+        } catch { e => e.code() }) == "bad_build_hash"
+    }
 }

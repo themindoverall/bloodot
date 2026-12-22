@@ -1,0 +1,45 @@
+/// Counts physics ticks, and lets the dev bridge read and restore its state:
+/// `testbed/bridge_check` compares two games by it.
+namespace fixtures.ticker
+
+@derive(bloodot.Signals)
+pub enum Signals {
+    /// Every tenth tick.
+    Tenth { tick: i64 }
+}
+
+@derive(bloodot.Class, std.Json)
+@bloodot.Class(name: "BloodTicker", base: "Node2D")
+pub struct Ticker {
+    @bloodot.Class(export)
+    pub speed: f64 = 30.0
+    pub ticks: i64 = 0
+    pub frames: i64 = 0
+    pub place: bloodot.Vector2 = bloodot.Vector2 { x: 0.0f32, y: 0.0f32 }
+    pub log: Vec<str> = []
+    pub last: Option<str> = .None
+}
+
+pub fn Ticker.process(mut s: Ticker, me: bloodot.Me<bloodot.Node2D, Signals>, delta: f64) needs { bloodot.Scene } {
+    s.frames = s.frames + 1
+}
+
+/// Each tick builds on the last bit of the one before, so a game that restored a rounded state
+/// or ran one tick too many ends somewhere else.
+pub fn Ticker.physics_process(mut s: Ticker, me: bloodot.Me<bloodot.Node2D, Signals>, delta: f64) needs { bloodot.Scene } {
+    s.ticks = s.ticks + 1
+    let step = (s.speed * delta).to_f32()
+    s.place = bloodot.Vector2 { x: s.place.x * 0.99f32 + step, y: s.place.y + step / 3.0f32 }
+    if s.ticks % 10 == 0 {
+        s.log.push("tick ${s.ticks}")
+        s.last = .Some("“${s.ticks}”")
+        me.emit(.Tenth { tick: s.ticks })
+    }
+}
+
+@derive(bloodot.Method)
+pub fn Ticker.get_ticks(s: Ticker) -> i64 { s.ticks }
+
+/// A state JSON cannot carry.
+@derive(bloodot.Method)
+pub fn Ticker.set_speed_to_infinity(mut s: Ticker) { s.speed = std.f64.INFINITY }

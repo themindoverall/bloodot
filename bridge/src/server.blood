@@ -1,0 +1,604 @@
+/// BloodotBridge: lets another process inspect, step and restore a running game.
+///
+/// Line-delimited JSON-RPC 2.0 over a Unix socket, served on Godot's main thread. It exists only
+/// in glue made by `bloodot gen --bridge`, and starts only when the environment names a socket
+/// and a nonce. See docs/decisions/20261222-015-bloodot-bridge.md.
+namespace bloodot_bridge
+
+pub const BRIDGE_CLASS: str = "BloodotBridge"
+pub const PROTOCOL: u64 = 1u64
+
+/// Slots of the bridge's class id, mirrored in `csrc/bridge_c.c`.
+const SLOT_START: u32 = 16u32
+const SLOT_FRAME: u32 = 17u32
+const SLOT_STOP: u32 = 18u32
+
+const MIN_NONCE: u64 = 16u64
+/// What a client may send before it has shown the nonce, and how long it may take.
+const MAX_HELLO: u64 = 4096u64
+const HELLO_NS: u64 = 5_000_000_000u64
+const MAX_REQUEST: u64 = 8_388_608u64
+const READ_CHUNK: u64 = 65536u64
+const MAX_STEPS: u64 = 1_000_000u64
+const DEFAULT_LEASE_MS: u64 = 30_000u64
+/// How long one interactive frame may spend on requests.
+const FRAME_BUDGET_NS: u64 = 4_000_000u64
+/// ADR-008's exit code for an engine failure or an orphaned bridge.
+const EXIT_BRIDGE: i64 = 4
+
+const UNAUTHORIZED: i32 = -32001i32
+const TOO_LARGE: i32 = -32002i32
+
+priv enum Unit { Ticks, Frames }
+
+/// A step the game is taking. The reply waits for its end.
+priv struct Step { id: jsonrpc.Id, unit: Unit, count: u64, left: u64, from_tick: u64, from_frame: u64 }
+
+priv struct Server {
+    build_hash: str
+    nonce: str
+    socket: str
+    /// Deterministic: the game stands still between steps.
+    exact: bool
+    lease_ns: u64
+    listener: i32
+    /// The connected client, or -1.
+    client: i32
+    greeted: bool
+    since: u64
+    input: std.bytes.Bytes
+    /// Bytes of `input` known to hold no newline.
+    scanned: u64
+    output: std.bytes.Bytes
+    /// Close the client once `output` is sent.
+    closing: bool
+    last_request: u64
+    step: Option<Step>
+    checked: bool
+    /// Interactive only: the game is held between steps; `game_paused` is its own `paused`.
+    held: bool
+    game_paused: bool
+    ended: bool
+}
+
+/// What dev glue provides beside `bloodot.Raw`.
+pub layer Live = { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live }
+
+/// Hooks the bridge up when the environment asks for it. Glue calls this last, with its own id.
+pub fn install(class_id: u32) needs { Native, bloodot.Raw, std.sys.Env } {
+    if std.sys.Env.var("BLOODOT_BRIDGE_SOCKET") is .None && std.sys.Env.var("BLOODOT_BRIDGE_NONCE") is .None { return () }
+    if Native.install(class_id) == 0u8 {
+        return report("bridge_config", "this Godot lacks an interface the bridge needs")
+    }
+    let class = bloodot.ClassSpec { name: BRIDGE_CLASS.clone(), base: "Node" }
+    bloodot.glue.register(class_id, class, [bloodot.glue.SLOT_PROCESS, bloodot.glue.SLOT_PHYSICS_PROCESS], [], [], [])
+}
+
+/// Runs a slot of the bridge's class id.
+pub fn enter(slot: u32, build_hash: str) needs {
+    Native, bloodot.Raw, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock
+} {
+    if slot == SLOT_START { return start(build_hash) }
+    let handle = Native.server()
+    let .Some(s) = std.hot.try_box_take<Server>(handle) else { return () }
+    match slot {
+        SLOT_FRAME => park(mut s),
+        SLOT_STOP => shut_down(mut s),
+        bloodot.glue.SLOT_PROCESS => poll(mut s),
+        bloodot.glue.SLOT_PHYSICS_PROCESS => before_tick(mut s),
+        _ => (),
+    }
+    Native.reset_values()
+    std.hot.box_put(handle, move s)
+}
+
+// -------- starting and ending --------
+
+priv struct BadConfig { why: str }
+
+priv fn start(build_hash: str) needs { Native, bloodot.Raw, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    if singleton("Engine").ask("is_editor_hint", []).as_bool() { return Native.reset_values() }
+    let s = try { configure(build_hash)? } catch {
+        BadConfig { why } => {
+            // Whoever set the variables is waiting for a socket that will not come.
+            report("bridge_config", why)
+            return quit(EXIT_BRIDGE)
+        },
+    }
+    let logger = singleton("ClassDB").ask("instantiate", [text_value("BloodotBridgeLogger")])
+    let _ = singleton("OS").ask("add_logger", [logger])
+    if s.exact { Native.set_parks(1u8) } else { add_poller() }
+    Native.reset_values()
+    Native.set_server(std.hot.box_new(move s))
+}
+
+priv fn configure(build_hash: str) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, Native } fails { BadConfig } {
+    let socket = std.sys.Env.var("BLOODOT_BRIDGE_SOCKET") ?? ""
+    let nonce = std.sys.Env.var("BLOODOT_BRIDGE_NONCE") ?? ""
+    if !socket.starts_with("/") { fail BadConfig { why: "BLOODOT_BRIDGE_SOCKET must be an absolute path" } }
+    if nonce.len() < MIN_NONCE { fail BadConfig { why: "BLOODOT_BRIDGE_NONCE needs at least ${MIN_NONCE} characters" } }
+    let mode = std.sys.Env.var("BLOODOT_BRIDGE_MODE") ?? "interactive"
+    if mode != "interactive" && mode != "deterministic" {
+        fail BadConfig { why: "BLOODOT_BRIDGE_MODE is `${mode}`: use interactive or deterministic" }
+    }
+    let lease_ms = match std.sys.Env.var("BLOODOT_BRIDGE_LEASE_MS") {
+        .None => DEFAULT_LEASE_MS,
+        .Some(text) => whole_number(text) ?? 0u64,
+    }
+    if lease_ms == 0u64 { fail BadConfig { why: "BLOODOT_BRIDGE_LEASE_MS must be a number of milliseconds from 1 to 86400000" } }
+
+    let listener = listen(socket)?
+    let now = std.sys.Clock.now()
+    Server {
+        build_hash: build_hash.clone(), nonce, socket, exact: mode == "deterministic", lease_ns: lease_ms * 1_000_000u64,
+        listener, client: -1i32, greeted: false, since: now,
+        input: std.bytes.Bytes.new(), scanned: 0u64, output: std.bytes.Bytes.new(), closing: false,
+        last_request: now, step: .None, checked: false, held: false, game_paused: false, ended: false,
+    }
+}
+
+priv fn whole_number(text: str) -> Option<u64> {
+    let n = 0u64
+    if text.len() == 0u64 || text.len() > 8u64 { return .None }
+    for b in std.bytes.of_str(text) {
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10u64 + (b - 48u8).to_u64()
+    }
+    if n > 86_400_000u64 { .None } else { .Some(n) }
+}
+
+/// Listens at `path`, which must be in a folder only this user can enter.
+priv fn listen(path: str) -> i32 needs { std.sys.Fs, std.sys.Unix, std.sys.Net, Native } fails { BadConfig } {
+    let folder = std.path.parent(path) ?? "/"
+    try {
+        let stat = std.sys.Fs.stat(folder)?
+        if (stat.mode & 63u16) != 0u16 { fail BadConfig { why: "`${folder}` must be private: chmod 700 it" } }
+        let fd = std.sys.Unix.listen(path, 4i32)?
+        let raw = std.os.into_raw(move fd)
+        if Native.make_private(path) == 0u8 || !set_nonblocking(raw) {
+            close(raw)
+            std.sys.Fs.remove(path)?
+            fail BadConfig { why: "cannot make `${path}` private" }
+        }
+        raw
+    } catch {
+        std.sys.IoError { kind, .. } => fail BadConfig { why: "cannot listen at `${path}`: ${kind.message()}" },
+        BadConfig { why } => fail BadConfig { why },
+    }
+}
+
+/// Adds the node that polls the socket. It always processes, first among physics callbacks so it
+/// can stop a tick, and last among process callbacks so it sees the finished frame.
+priv fn add_poller() needs { Native } {
+    let node = singleton("ClassDB").ask("instantiate", [text_value(BRIDGE_CLASS)])
+    let _ = node.ask("set_name", [text_value(BRIDGE_CLASS)])
+    let _ = node.ask("set_process_mode", [int_value(3)])
+    let _ = node.ask("set_process_priority", [int_value(2147483647)])
+    let _ = node.ask("set_physics_process_priority", [int_value(-2147483648)])
+    // INTERNAL_MODE_BACK: scene.tree and the game's own get_children() do not see it.
+    let _ = root().ask("add_child", [node, bool_value(false), int_value(2)])
+}
+
+priv fn report(code: str, why: str) needs { bloodot.Raw } {
+    bloodot.Raw.print_error("${code}: ${why}", "bloodot_bridge", "bloodot", 0i32)
+}
+
+priv fn quit(code: i64) needs { Native } {
+    let _ = scene_tree().ask("quit", [int_value(code)])
+    Native.set_stopping()
+    Native.reset_values()
+}
+
+/// Ends the game because the bridge cannot do its work.
+priv fn give_up(mut s: Server, code: str, why: str) needs { Native, bloodot.Raw } {
+    report(code, why)
+    s.ended = true
+    quit(EXIT_BRIDGE)
+}
+
+priv fn shut_down(mut s: Server) needs { Native, std.sys.Net, std.sys.Fs } {
+    let _ = singleton("OS").ask("remove_logger", [GodotValue { id: Native.logger() }])
+    hang_up_socket(mut s)
+    if s.listener >= 0i32 {
+        close(s.listener)
+        s.listener = -1i32
+        try { std.sys.Fs.remove(s.socket)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+// -------- deterministic: the game stands still in here --------
+
+/// Runs after every whole iteration of the main loop, and returns when the game may take another.
+priv fn park(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+    if s.ended { return () }
+    if !s.checked {
+        s.checked = true
+        if !fixed_step() {
+            return give_up(mut s, "bridge_not_deterministic", "start Godot with --fixed-fps equal to physics/common/physics_ticks_per_second")
+        }
+    }
+    if s.step.clone() is .Some(step) {
+        let ticks = Native.tick() - step.from_tick
+        let frames = frame_number() - step.from_frame
+        let moved = if step.unit is .Ticks { ticks } else { frames }
+        if moved < step.count { return () }
+        finish_step(mut s, step, ticks, frames)
+    }
+    while true {
+        if s.step is .Some || s.ended { return () }
+        if pump(mut s) { continue }
+        let idle = std.sys.Clock.now() - s.last_request
+        if idle >= s.lease_ns {
+            return give_up(mut s, "bridge_orphaned", "no request for ${s.lease_ns / 1_000_000u64} ms")
+        }
+        let left = (s.lease_ns - idle) / 1_000_000u64 + 1u64
+        // Wake in time to drop a client that never says hello.
+        let left = if s.client >= 0i32 && !s.greeted && left > 1000u64 { 1000u64 } else { left }
+        let fd = if s.client >= 0i32 { s.client } else { s.listener }
+        Native.wait(fd, if s.output.len() > 0u64 { 1u8 } else { 0u8 }, left.to_i32())
+    }
+}
+
+/// Whether one frame advances the game by one physics tick. Godot does not show scripts the
+/// `--fixed-fps` it was given, so this looks at the frame it just ran.
+priv fn fixed_step() -> bool needs { Native } {
+    let engine = singleton("Engine")
+    let ticks_per_second = engine.ask("get_physics_ticks_per_second", []).as_int().to_f64()
+    let delta = root().ask("get_process_delta_time", []).as_float()
+    let off = delta * ticks_per_second - engine.ask("get_time_scale", []).as_float()
+    off < 0.000001 && off > -0.000001
+}
+
+priv fn frame_number() -> u64 needs { Native } { singleton("Engine").ask("get_process_frames", []).as_int().to_u64() }
+
+// -------- interactive: never waits --------
+
+/// Runs in the poller's `_process`, after the game's.
+priv fn poll(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+    if s.ended { return () }
+    if s.step.clone() is .Some(step) {
+        let frames = frame_number() - step.from_frame
+        if step.unit is .Frames && step.left > 0u64 { step.left = step.left - 1u64 }
+        if step.left == 0u64 {
+            hold(mut s)
+            let ticks = if step.unit is .Ticks { step.count } else { Native.tick() - step.from_tick }
+            finish_step(mut s, step, ticks, frames)
+        } else {
+            s.step = .Some(step)
+        }
+    }
+    let until = std.sys.Clock.now() + FRAME_BUDGET_NS
+    while !s.ended && std.sys.Clock.now() < until && pump(mut s) { }
+}
+
+/// Runs in the poller's `_physics_process`, before the game's.
+priv fn before_tick(mut s: Server) needs { Native } {
+    if s.step.clone() is .Some(step) {
+        if !(step.unit is .Ticks) { return () }
+        if step.left == 0u64 {
+            hold(mut s)
+        } else {
+            step.left = step.left - 1u64
+            s.step = .Some(step)
+        }
+    }
+}
+
+/// Pauses the tree, remembering whether the game had paused it.
+priv fn hold(mut s: Server) needs { Native } {
+    if s.held { return () }
+    let tree = scene_tree()
+    s.game_paused = tree.ask("is_paused", []).as_bool()
+    s.held = true
+    let _ = tree.ask("set_pause", [bool_value(true)])
+}
+
+priv fn release(mut s: Server) needs { Native } {
+    if !s.held { return () }
+    s.held = false
+    let _ = scene_tree().ask("set_pause", [bool_value(s.game_paused)])
+}
+
+// -------- the connection --------
+
+/// Does one thing for the client: accept, send, read or answer. False when there is nothing to
+/// do until the client moves.
+priv fn pump(mut s: Server) -> bool needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+    if s.client < 0i32 { return accept(mut s) }
+    if s.output.len() > 0u64 {
+        match send(s.client, s.output) {
+            .Moved { count } => s.output.consume(count),
+            .Blocked => return false,
+            .Closed => hang_up(mut s),
+        }
+        return true
+    }
+    if s.closing || (!s.greeted && std.sys.Clock.now() - s.since > HELLO_NS) {
+        hang_up(mut s)
+        return true
+    }
+    if s.step is .Some { return false }
+
+    let limit = if s.greeted { MAX_REQUEST } else { MAX_HELLO }
+    let end = newline(mut s)
+    let size = end ?? s.input.len()
+    if size > limit {
+        s.input.clear()
+        s.scanned = 0u64
+        s.closing = true
+        refuse(mut s, .Null, rpc_error(TOO_LARGE, "a request may have at most ${limit} bytes"))
+        return true
+    }
+    if end is .Some(at) {
+        let line = s.input.view_range(0u64, at).to_vec()
+        s.input.consume(at + 1u64)
+        s.scanned = 0u64
+        if at > 0u64 { answer(mut s, line) }
+        // The last reply has no later frame to be sent in.
+        if s.ended { let _ = send(s.client, s.output) }
+        Native.reset_values()
+        return true
+    }
+    match receive(s.client, mut s.input) {
+        .Moved { .. } => true,
+        .Blocked => false,
+        .Closed => {
+            hang_up(mut s)
+            true
+        },
+    }
+}
+
+/// Where the first line of `input` ends.
+priv fn newline(mut s: Server) -> Option<u64> {
+    for i in s.scanned..s.input.len() {
+        if s.input.byte(i) == 10u8 { return .Some(i) }
+    }
+    s.scanned = s.input.len()
+    .None
+}
+
+priv enum Io { Moved { count: u64 }, Blocked, Closed }
+
+priv fn accept(mut s: Server) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let listener = std.os.from_raw(s.listener)
+    let got = try {
+        let fd = std.sys.Unix.accept(listener)?
+        std.os.into_raw(move fd)
+    } catch { std.sys.IoError { .. } => -1i32 }
+    let _ = std.os.into_raw(move listener)
+    if got < 0i32 { return false }
+    if !set_nonblocking(got) {
+        close(got)
+        return true
+    }
+    s.client = got
+    s.greeted = false
+    s.closing = false
+    s.since = std.sys.Clock.now()
+    true
+}
+
+priv fn receive(raw: i32, mut into: std.bytes.Bytes) -> Io needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let got: Io = try {
+        let count = std.sys.Net.recv_upto(fd, mut into, READ_CHUNK)?
+        if count == 0u64 { .Closed } else { .Moved { count } }
+    } catch { std.sys.IoError { kind, .. } => stopped(kind) }
+    let _ = std.os.into_raw(move fd)
+    got
+}
+
+priv fn send(raw: i32, bytes: std.bytes.Bytes) -> Io needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let sent: Io = try { .Moved { count: std.sys.Net.send_from(fd, bytes, 0u64)? } } catch {
+        std.sys.IoError { kind, .. } => stopped(kind),
+    }
+    let _ = std.os.into_raw(move fd)
+    sent
+}
+
+priv fn stopped(kind: std.sys.IoKind) -> Io { if kind is .WouldBlock { .Blocked } else { .Closed } }
+
+priv fn set_nonblocking(raw: i32) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let ok = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let _ = std.os.into_raw(move fd)
+    ok
+}
+
+priv fn close(raw: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+
+priv fn hang_up_socket(mut s: Server) needs { std.sys.Net } {
+    if s.client >= 0i32 { close(s.client) }
+    s.client = -1i32
+    s.greeted = false
+    s.closing = false
+    s.input.clear()
+    s.scanned = 0u64
+    s.output.clear()
+}
+
+/// Forgets the client. An interactive game it held goes on; a deterministic one waits for
+/// another client until the lease ends.
+priv fn hang_up(mut s: Server) needs { std.sys.Net, Native } {
+    hang_up_socket(mut s)
+    s.step = .None
+    release(mut s)
+}
+
+// -------- requests --------
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HelloParams { nonce: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StepParams { count: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct QuitParams { code: u64 = 0u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct NoParams {}
+
+@derive(std.Json)
+priv struct Hello {
+    protocol: u64
+    build_hash: str
+    godot: str
+    nonce: str
+    mode: str
+    exact: bool
+    physics_ticks_per_second: i64
+    physics_ticks: u64
+    process_frames: u64
+}
+
+@derive(std.Json)
+priv struct Stepped { physics_ticks: u64, process_frames: u64, exact: bool, paused: bool }
+
+priv fn answer(mut s: Server, line: [u8]) needs { Native, bloodot.Raw, std.sys.Clock } {
+    let incoming = try { jsonrpc.parse_incoming_bytes(line)? } catch {
+        jsonrpc.Error { code, message, .. } => {
+            s.closing = !s.greeted
+            return refuse(mut s, .Null, rpc_error(if code == 0i32 { jsonrpc.ERR_PARSE_ERROR } else { code }, message))
+        },
+    }
+    match incoming {
+        .Batch { .. } => {
+            s.closing = !s.greeted
+            refuse(mut s, .Null, rpc_error(jsonrpc.ERR_INVALID_REQUEST, "send one request per line, not a batch"))
+        },
+        .Single { item } => match item {
+            // Nobody waits for the answer to a notification, so none is worth acting on.
+            .Notification { .. } => s.closing = !s.greeted,
+            .Invalid { id, error } => {
+                s.closing = !s.greeted
+                refuse(mut s, id, error)
+            },
+            .Request { request } => {
+                let id = request.id.clone()
+                let result: Result<Option<str>, jsonrpc.RpcError> = try { .Ok(run(mut s, request)?) } catch { e => .Err(e) }
+                // Only a client that knows the nonce keeps the game alive.
+                if s.greeted { s.last_request = std.sys.Clock.now() } else { s.closing = true }
+                match result {
+                    .Ok(.Some(json)) => reply(mut s, id, json),
+                    .Ok(.None) => (),
+                    .Err(e) => refuse(mut s, id, e),
+                }
+            },
+        },
+    }
+}
+
+/// Runs one request. `None` means its reply comes when the step it began ends.
+priv fn run(mut s: Server, request: jsonrpc.Request) -> Option<str> needs { Native, bloodot.Raw } fails { jsonrpc.RpcError } {
+    let params = request.params
+    if request.method == "session.hello" {
+        let p: HelloParams = params_of(params)?
+        if !std.crypto.ct_eq(std.bytes.of_str(p.nonce), std.bytes.of_str(s.nonce)) {
+            s.greeted = false
+            fail rpc_error(UNAUTHORIZED, "wrong nonce")
+        }
+        s.greeted = true
+        return .Some(hello(s))
+    }
+    if !s.greeted { fail rpc_error(UNAUTHORIZED, "send session.hello with the nonce first") }
+    match request.method {
+        "scene.tree" => .Some(scene_tree_reply(params)?),
+        "scene.properties" => .Some(scene_properties_reply(params)?),
+        "scene.set" => .Some(scene_set_reply(params)?),
+        "scene.call" => .Some(scene_call_reply(params)?),
+        "state.get" => .Some(state_get_reply(params)?),
+        "state.snapshot" => {
+            let _: NoParams = params_of(params)?
+            .Some(snapshot_reply(s.build_hash))
+        },
+        "state.restore" => .Some(restore_reply(params, s.build_hash)?),
+        "events.read" => .Some(events_reply(params)?),
+        "time.step_ticks" => begin_step(mut s, request.id, .Ticks, params)?,
+        "time.step_frames" => begin_step(mut s, request.id, .Frames, params)?,
+        "time.resume" => {
+            let _: NoParams = params_of(params)?
+            if s.exact { fail failure("not_interactive", "a deterministic game moves only by steps") }
+            release(mut s)
+            .Some("{}")
+        },
+        "session.quit" => {
+            let p: QuitParams = params_of(params)?
+            if p.code > 125u64 { fail jsonrpc.RpcError.invalid_params("`code` is an exit code from 0 to 125") }
+            s.ended = true
+            quit(p.code.to_i64())
+            .Some("{}")
+        },
+        _ => fail jsonrpc.RpcError.method_not_found_name(request.method),
+    }
+}
+
+priv fn hello(s: Server) -> str needs { Native } {
+    let engine = singleton("Engine")
+    std.json.encode(Hello {
+        protocol: PROTOCOL, build_hash: s.build_hash.clone(),
+        godot: engine.ask("get_version_info", []).ask("get", [text_value("string")]).text(),
+        nonce: s.nonce.clone(), mode: if s.exact { "deterministic" } else { "interactive" }, exact: s.exact,
+        physics_ticks_per_second: engine.ask("get_physics_ticks_per_second", []).as_int(),
+        physics_ticks: Native.tick(), process_frames: frame_number(),
+    })
+}
+
+priv fn begin_step(mut s: Server, id: jsonrpc.Id, move unit: Unit, params: Option<str>) -> Option<str> needs { Native } fails { jsonrpc.RpcError } {
+    let p: StepParams = params_of(params)?
+    if p.count > MAX_STEPS { fail jsonrpc.RpcError.invalid_params("`count` is at most ${MAX_STEPS}") }
+    if p.count == 0u64 {
+        // Interactive: this only holds the game.
+        if !s.exact { hold(mut s) }
+        return .Some(stepped(s, 0u64, 0u64))
+    }
+    release(mut s)
+    s.step = .Some(Step {
+        id: id.clone(), unit, count: p.count, left: p.count, from_tick: Native.tick(), from_frame: frame_number(),
+    })
+    .None
+}
+
+priv fn stepped(s: Server, ticks: u64, frames: u64) -> str needs { Native } {
+    let paused = if s.held { s.game_paused } else { scene_tree().ask("is_paused", []).as_bool() }
+    std.json.encode(Stepped { physics_ticks: ticks, process_frames: frames, exact: s.exact, paused })
+}
+
+/// Answers the step that just ended. A deterministic step that ran too far is an error, because
+/// the client asked for an exact one.
+priv fn finish_step(mut s: Server, step: Step, ticks: u64, frames: u64) needs { Native, std.sys.Clock } {
+    s.step = .None
+    s.last_request = std.sys.Clock.now()
+    let moved = if step.unit is .Ticks { ticks } else { frames }
+    if s.exact && (moved != step.count || ticks != frames) {
+        refuse(mut s, step.id, failure("not_exact", "asked for ${step.count}, but ${ticks} physics ticks and ${frames} frames ran"))
+    } else {
+        let json = stepped(s, ticks, frames)
+        reply(mut s, step.id, json)
+    }
+}
+
+priv fn rpc_error(code: i32, message: str) -> jsonrpc.RpcError {
+    jsonrpc.RpcError { code, message: message.clone(), data: .None }
+}
+
+priv fn reply(mut s: Server, id: jsonrpc.Id, json: str) {
+    try { jsonrpc.encode_result_raw_into(id, json, mut s.output)? } catch {
+        jsonrpc.Error { message, .. } => jsonrpc.encode_error_into(id, rpc_error(jsonrpc.ERR_INTERNAL_ERROR, message), mut s.output),
+    }
+    s.output.push_byte(10u8)
+}
+
+priv fn refuse(mut s: Server, id: jsonrpc.Id, error: jsonrpc.RpcError) {
+    jsonrpc.encode_error_into(id, error, mut s.output)
+    s.output.push_byte(10u8)
+}

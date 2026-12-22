@@ -5,42 +5,68 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 FLAGS=()
 [[ "${1:-}" == "--release" ]] && FLAGS=(--release)
-mkdir -p .bloodot demo/bin testbed/godot/bin
+mkdir -p .bloodot/release_game/bin demo/bin testbed/godot/bin testbed/godot_dev/bin
 
 echo "[1/5] Generating glue..."
 blood build bloodot_cli.main -o .bloodot/bloodot
 .bloodot/bloodot gen demo_ext -o demo_glue
 .bloodot/bloodot gen fixtures -o testbed/fixtures_glue
+.bloodot/bloodot gen fixtures -o testbed/fixtures_dev_glue --bridge --build-hash testbed-1
 
 echo "[2/5] Checking..."
 blood check
 
-echo "[3/5] Running unit tests..."
-blood test
+echo "[3/5] Running unit tests and building extensions..."
+# The scene the bridge tests drive, with release glue: it must hold no bridge.
+cp testbed/godot_dev/{project.godot,main.tscn,main.gd} testbed/godot/fixtures.gdextension .bloodot/release_game/
+jobs=()
+blood test & jobs+=($!)
+blood build demo_glue "${FLAGS[@]}" --emit cdylib -o demo/bin/libbloodot_demo.so & jobs+=($!)
+blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so & jobs+=($!)
+blood build fixtures_dev_glue --emit cdylib -o testbed/godot_dev/bin/libfixtures_dev.so & jobs+=($!)
+blood build fixtures_glue --release --emit cdylib -o .bloodot/release_game/bin/libfixtures.so & jobs+=($!)
+blood build bridge_check.main -o .bloodot/bridge_check & jobs+=($!)
+failed=0
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+[[ $failed == 0 ]] || exit 1
 
-echo "[4/5] Building extensions..."
-blood build demo_glue "${FLAGS[@]}" --emit cdylib -o demo/bin/libbloodot_demo.so
-blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so
+echo "[4/5] Checking that release glue holds no bridge..."
+for token in BLOODOT_BRIDGE BloodotBridge bloodot_bridge session.hello state.snapshot jsonrpc; do
+    grep -qaF "$token" testbed/godot_dev/bin/libfixtures_dev.so || { echo "dev glue lacks $token, so its absence proves nothing"; exit 1; }
+    if grep -qaF "$token" .bloodot/release_game/bin/libfixtures.so; then echo "release glue contains $token"; exit 1; fi
+done
 
 echo "[5/5] Testing in Godot..."
-# Godot only loads an extension it has listed. --quit-after stops a run whose script never quits.
-in_godot() { # project extension script
+# Godot only loads an extension it has listed.
+list_extension() { # project extension
     mkdir -p "$1/.godot"
     echo "res://$2" > "$1/.godot/extension_list.cfg"
+}
+# --quit-after stops a run whose script never quits.
+in_godot() { # project extension script
+    list_extension "$1" "$2"
     timeout 60 godot --headless --quit-after 3000 --path "$1" --script "res://$3"
 }
 in_godot testbed/godot fixtures.gdextension verify_runtime.gd > .bloodot/runtime.log 2>&1 &
 runtime=$!
 in_godot demo bloodot_demo.gdextension scripts/verify_headless.gd > .bloodot/demo.log 2>&1 &
 demo=$!
+list_extension testbed/godot_dev fixtures_dev.gdextension
+list_extension .bloodot/release_game fixtures.gdextension
+timeout 60 .bloodot/bridge_check testbed/godot_dev .bloodot/release_game > .bloodot/bridge.log 2>&1 &
+bridge=$!
 status=0
 wait "$runtime" || status=1
 wait "$demo" || status=1
+wait "$bridge" || status=1
 echo "--- runtime tests (the errors are the ones under test)"
 cat .bloodot/runtime.log
 echo "--- demo tests"
 cat .bloodot/demo.log
+echo "--- bridge tests"
+cat .bloodot/bridge.log
 # --quit-after exits 0, so a pass needs each suite's own last line.
 grep -q "RUNTIME TESTS PASSED" .bloodot/runtime.log || status=1
 grep -q "INTEGRATION TESTS PASSED" .bloodot/demo.log || status=1
+grep -q "BRIDGE TESTS PASSED" .bloodot/bridge.log || status=1
 exit "$status"

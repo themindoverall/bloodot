@@ -13,6 +13,7 @@ pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f6
     provide { bloodot.Raw, bloodot.LiveScene } {
         match class_id {
             0u32 => enter_0(slot, inst, ctx, delta),
+            1u32 => enter_1(slot, inst, ctx, delta),
             bloodot.glue.SYSTEM_CLASS => register(),
             _ => (),
         }
@@ -28,6 +29,14 @@ priv fn register() needs { bloodot.Raw } {
         fixtures.probe.Probe.props(),
         [fixtures.probe.Probe.emit_then_trap_spec(), fixtures.probe.Probe.get_count_spec(), fixtures.probe.Probe.ping_twice_spec(), fixtures.probe.Probe.remember_spec()],
         fixtures.probe.Signals.signals(),
+    )
+    bloodot.glue.register(
+        1u32,
+        fixtures.ticker.Ticker.class_spec(),
+        [bloodot.glue.SLOT_PROCESS, bloodot.glue.SLOT_PHYSICS_PROCESS],
+        fixtures.ticker.Ticker.props(),
+        [fixtures.ticker.Ticker.get_ticks_spec(), fixtures.ticker.Ticker.set_speed_to_infinity_spec()],
+        fixtures.ticker.Signals.signals(),
     )
 }
 
@@ -59,6 +68,46 @@ priv fn call_0(slot: u32, handle: u64, obj: bloodot.ObjectPtr, args: [bloodot.Va
         17u32 => fixtures.probe.Probe.get_count_invoke(mut s, obj, args),
         18u32 => fixtures.probe.Probe.ping_twice_invoke(mut s, obj, args),
         19u32 => fixtures.probe.Probe.remember_invoke(mut s, obj, args),
+        _ => bloodot.glue.prop(mut s, slot, args),
+    }
+    bloodot.glue.put(handle, move s)
+    .Some(result)
+}
+
+// -------- fixtures.ticker.Ticker --------
+
+priv fn enter_1(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Scene } {
+    if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<fixtures.ticker.Ticker>(inst) }
+    if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<fixtures.ticker.Ticker>(inst) }
+    let handle = bloodot.glue.handle(inst)
+    if slot < bloodot.glue.SLOT_METHOD {
+        bloodot.glue.finish_hook(hook_1(slot, handle, inst.object(), delta), "fixtures.ticker.Ticker")
+    } else {
+        bloodot.glue.finish_call(ctx, call_1(slot, handle, inst.object(), bloodot.glue.args(ctx)), "fixtures.ticker.Ticker")
+    }
+}
+
+priv fn hook_1(slot: u32, handle: u64, obj: bloodot.ObjectPtr, delta: f64) -> bool needs { bloodot.Scene } {
+    let .Some(s) = bloodot.glue.take<fixtures.ticker.Ticker>(handle) else { return false }
+    match slot {
+        bloodot.glue.SLOT_PROCESS => {
+            fixtures.ticker.Ticker.process(mut s, bloodot.Me.of(obj), delta)
+            bloodot.glue.put(handle, move s)
+        },
+        bloodot.glue.SLOT_PHYSICS_PROCESS => {
+            fixtures.ticker.Ticker.physics_process(mut s, bloodot.Me.of(obj), delta)
+            bloodot.glue.put(handle, move s)
+        },
+        _ => bloodot.glue.put(handle, move s),
+    }
+    true
+}
+
+priv fn call_1(slot: u32, handle: u64, obj: bloodot.ObjectPtr, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene } {
+    let .Some(s) = bloodot.glue.take<fixtures.ticker.Ticker>(handle) else { return .None }
+    let result = match slot {
+        16u32 => fixtures.ticker.Ticker.get_ticks_invoke(mut s, obj, args),
+        17u32 => fixtures.ticker.Ticker.set_speed_to_infinity_invoke(mut s, obj, args),
         _ => bloodot.glue.prop(mut s, slot, args),
     }
     bloodot.glue.put(handle, move s)

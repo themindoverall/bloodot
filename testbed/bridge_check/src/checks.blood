@@ -1,0 +1,319 @@
+namespace bridge_check
+
+priv fn session(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    bloodot_cli.bridge.with_game(game(dev)) { mut g =>
+        let hello = g.client.hello.clone()
+        t.equal(hello.build_hash, "testbed-1", "hello gives the build hash gen was told")
+        t.equal(hello.nonce, g.nonce, "hello gives the nonce")
+        t.expect(hello.mode == "deterministic" && hello.exact, "hello gives the mode")
+        t.expect(hello.godot.starts_with("4.8"), "hello gives Godot's version")
+
+        let tree = g.client.tree("/root", 8u64)?
+        let main = tree.root.children[0].clone()
+        t.equal([n.name.clone() for n in main.children], ["Ticker", "Fast", "Probe"], "scene.tree lists the scene")
+        t.equal(main.children[0].class, "BloodTicker", "scene.tree names Blood classes")
+        t.equal(g.client.tree(MAIN, 0u64)?.root.children.len(), 0u64, "scene.tree stops at the depth asked for")
+        t.equal(refusal(mut g.client, "scene.tree", "{\"path\":\"/root/Nowhere\"}"), "no_node", "a missing node is an error")
+
+        let fast = g.client.properties("/root/Main/Fast", ["speed"])?.properties
+        t.equal((fast.get("speed") ?? std.json.Value.Null).as_f64(), Option.Some(90.0), "scene.properties reads an exported field")
+        t.expect(g.client.all_properties(MAIN)?.properties.len() > 10u64, "scene.properties lists every property")
+        t.equal(refusal(mut g.client, "scene.properties", "{\"path\":\"/root/Main\",\"names\":[\"nope\"]}"), "no_property", "a missing property is an error")
+
+        let place = json("{\"Vector2\":[3.0,4.5]}")
+        t.equal(g.client.set(TICKER, "position", place)?.encode(), place.encode(), "scene.set writes an engine property")
+        t.equal(g.client.set(TICKER, "speed", json("45"))?.encode(), "45.0", "scene.set writes a Blood field")
+        t.equal(g.client.set(TICKER, "speed", json("\"x\""))?.encode(), "45.0", "scene.set shows that a wrong type changed nothing")
+        t.equal(refusal(mut g.client, "scene.set", "{\"path\":\"/root/Main/Ticker\",\"name\":\"nope\",\"value\":1}"), "no_property", "scene.set refuses an unknown property")
+
+        let rich = json("{\"Dictionary\":[[\"list\",[1,2.5,true,null,\"é\"]],[{\"Vector2i\":[4,5]},{\"float\":\"inf\"}],[\"node\",{\"Node\":\"/root/Main/Fast\"}],[\"color\",{\"Color\":[1.0,0.5,0.0,1.0]}],[\"bytes\",{\"PackedByteArray\":[1,2]}],[\"rect\",{\"Rect2\":\"Rect2(1, 2, 3, 4)\"}]]}")
+        t.equal(g.client.call(MAIN, "echo", [rich.clone()])?.encode(), rich.encode(), "scene.call carries every kind of value there and back")
+        t.equal(g.client.call(PROBE, "remember", [json("\"a\"")])?.encode(), "\"a\"", "scene.call calls a Blood method")
+        t.equal(refusal(mut g.client, "scene.call", "{\"path\":\"/root/Main\",\"method\":\"nope\"}"), "no_method", "a missing method is an error")
+        t.equal(refusal(mut g.client, "scene.call", "{\"path\":\"/root/Main\",\"method\":\"echo\"}"), "bad_arguments", "a missing argument is an error")
+        t.equal(refusal(mut g.client, "scene.call", "{\"path\":\"/root/Main\",\"method\":\"echo\",\"args\":[{\"Vector2\":[1]}]}"), "invalid_params", "a malformed value is an error")
+
+        let before = calls(mut g.client)?
+        std.sys.Clock.sleep(std.time.millis(50))
+        t.equal(calls(mut g.client)?, before, "the game stands still between steps")
+        let exact = true
+        for n in [1u64, 2u64, 7u64, 60u64, 1000u64] {
+            let was = calls(mut g.client)?
+            let step = g.client.step_ticks(n)?
+            let now = calls(mut g.client)?
+            let want = n.to_i64()
+            if step.physics_ticks != n || step.process_frames != n || !step.exact { exact = false }
+            if now.0 - was.0 != want || now.1 - was.1 != want { exact = false }
+        }
+        t.expect(exact, "step_ticks runs exactly 1, 2, 7, 60 and 1000 ticks, by the scene's own count")
+        let was = calls(mut g.client)?
+        let frames = g.client.step_frames(33u64)?
+        let now = calls(mut g.client)?
+        t.expect(frames.physics_ticks == 33u64 && frames.process_frames == 33u64 && now.0 - was.0 == 33 && now.1 - was.1 == 33, "step_frames runs exactly 33 frames")
+        t.equal(g.client.step_ticks(0u64)?.physics_ticks, 0u64, "a step of 0 runs nothing")
+        t.equal(refusal(mut g.client, "time.step_ticks", "{\"count\":1000001}"), "invalid_params", "a step has a limit")
+
+        let state: fixtures.ticker.Ticker = g.client.state(TICKER)?
+        let (ticks, _) = calls(mut g.client)?
+        t.equal(state.ticks, ticks, "state.get decodes as the class's own struct")
+        t.expect(state.log.len() == (ticks / 10).to_u64() && state.last is .Some, "state.get shows private fields")
+        t.equal(refusal(mut g.client, "state.get", "{\"path\":\"/root/Main/Probe\"}"), "state_not_supported", "a class without std.Json says so")
+        t.equal(refusal(mut g.client, "state.get", "{\"path\":\"/root/Main\"}"), "not_blood_node", "a GDScript node has no Blood state")
+
+        events(mut t, mut g.client)?
+
+        let shot = g.client.snapshot()?
+        t.equal([n.path.clone() for n in shot.nodes], ["/root/Main/Fast", TICKER], "a snapshot holds the nodes that opted in")
+        t.equal([s.reason.clone() for s in shot.skipped], ["node_disabled"], "a snapshot lists a trapped node as skipped")
+        let _ = g.client.call(TICKER, "set_speed_to_infinity", [])?
+        let odd = g.client.snapshot()?
+        t.expect(odd.nodes.len() == 1u64 && odd.skipped.len() == 2u64 && odd.skipped[1].reason == "not_restorable", "a state JSON cannot carry is skipped, not mangled")
+
+        t.equal(refusal(mut g.client, "time.resume", "{}"), "not_interactive", "a deterministic game cannot run freely")
+        t.equal(refusal(mut g.client, "nope", "{}"), "method_not_found", "an unknown method is an error")
+        g.client.quit(7u8)?
+        t.equal(g.wait(5_000_000_000u64)?, std.sys.Exit.Code { code: 7u8 }, "session.quit ends the game with the code asked for")
+        t.expect(!(std.sys.Fs.exists(g.socket) ?? true), "the socket is removed on exit")
+        t.expect(!g.log().contains("BloodotBridge"), "the bridge leaves nothing behind for Godot to complain about")
+    }?
+}
+
+priv fn events(mut t: Tally, mut c: bloodot_cli.bridge.Client) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let signals = c.events(0u64, ["signal"])?
+    let first = signals.events[0].clone()
+    t.expect(
+        (first is .Signal { signal: "tenth", node, args, .. }) && node == TICKER && args[0].as_i64() == Option.Some(10),
+        "events.read gives signals with their arguments",
+    )
+    let last = c.events(0u64, ["trap"])?
+    while last.events.len() > 0u64 { last = c.events(last.next, ["trap"])? }
+    let start = last.next
+
+    t.equal(refusal(mut c, "scene.call", "{\"path\":\"/root/Main/Probe\",\"method\":\"emit_then_trap\"}"), "trap", "scene.call reports a trap as an error")
+    t.equal(refusal(mut c, "state.get", "{\"path\":\"/root/Main/Probe\"}"), "node_disabled", "a trapped node says so")
+    let _ = c.call(MAIN, "warn", [json("\"careful\"")])?
+    let _ = c.call(MAIN, "say", [json("\"hello\"")])?
+
+    let traps = c.events(start, ["trap"])?.events
+    t.equal(traps.len(), 1u64, "one trap is one event")
+    let trap = traps[0].clone()
+    t.expect(
+        (trap is .Trap { class: "BloodProbe", call: "emit_then_trap", node, code: 4, message, .. }) && node == PROBE && message.contains("index 7 out of bounds"),
+        "a trap event names the class, call, node, code and message",
+    )
+    let logs = c.events(start, ["log"])?
+    let seen: Vec<str> = []
+    for e in logs.events {
+        if e is .Log { level, message, .. } { seen.push("${level}:${message}") }
+    }
+    t.expect(seen.len() == 3u64 && seen[0].starts_with("error:bloodot_trap:"), "Godot's errors are log events")
+    t.expect(seen[1] == "warning:careful" && seen[2] == "info:hello", "warnings and prints are log events")
+    t.equal(c.events(logs.next, [])?.events.len(), 0u64, "reading from `next` repeats nothing")
+}
+
+priv fn restore(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let (early, late) = bloodot_cli.bridge.with_game(game(dev)) { mut g =>
+        let _ = g.client.step_ticks(50u64)?
+        let early = g.client.snapshot()?
+        let _ = g.client.step_ticks(30u64)?
+        (early, g.client.snapshot()?)
+    }?
+    bloodot_cli.bridge.with_game(game(dev)) { mut g =>
+        t.expect(g.client.snapshot()?.nodes != early.nodes, "a fresh game starts with another state")
+        let done = g.client.restore(early)?
+        t.expect(done.restored == 2u64 && done.same_build && done.adapted.len() == 0u64, "both nodes are restored")
+        t.equal(done.untouched, [PROBE.clone()], "a restore lists the nodes it left alone")
+        t.equal(g.client.snapshot()?, early, "the fresh game then has the same state")
+        let _ = g.client.step_ticks(30u64)?
+        t.equal(g.client.snapshot()?, late, "30 ticks later it matches the first game to the last bit")
+    }?
+}
+
+priv fn refused_restores(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    bloodot_cli.bridge.with_game(game(dev)) { mut g =>
+        let old = g.client.snapshot()?
+        let _ = g.client.step_ticks(20u64)?
+        let now = g.client.snapshot()?
+
+        let newer = old.clone()
+        newer.version = 2u64
+        t.equal(restore_refusal(mut g.client, newer), "snapshot_version", "another snapshot version is refused")
+        // In each of these the first node is good, so a restore that checked as it went would set it.
+        let missing = old.clone()
+        missing.nodes[1].path = "/root/Main/Gone"
+        t.equal(restore_refusal(mut g.client, missing), "restore_refused", "a missing node is refused")
+        let class = old.clone()
+        class.nodes[1].path = PROBE.clone()
+        t.equal(restore_refusal(mut g.client, class), "restore_refused", "another class is refused")
+        let bad = old.clone()
+        bad.nodes[1].state = "{\"ticks\":\"many\"}"
+        t.equal(restore_refusal(mut g.client, bad), "restore_refused", "a state that does not decode is refused")
+        let twice = old.clone()
+        twice.nodes[1] = twice.nodes[0].clone()
+        t.equal(restore_refusal(mut g.client, twice), "restore_refused", "a node listed twice is refused")
+        t.equal(g.client.snapshot()?, now, "after every refusal no node has changed")
+
+        let partial = old.clone()
+        partial.nodes[1].state = "{\"ticks\":5,\"gone\":1}"
+        t.equal(g.client.restore(partial)?.adapted, [TICKER.clone()], "a state from another build is restored and reported")
+    }?
+}
+
+priv fn hostile(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let wait = 5_000_000_000u64
+    bloodot_cli.bridge.with_game(game(dev)) { mut g =>
+        t.equal(mode_of(g.socket), 384u16, "the socket is 0600")
+        t.equal(mode_of(std.path.parent(g.socket) ?? "/"), 448u16, "its folder is 0700")
+
+        let bad = ["{", "\u{0}", "[]", "null", "{\"jsonrpc\":\"2.0\",\"id\":1}", "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"scene.tree\"}]", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"scene.tree\",\"params\":7}", "[".repeat(200_000u64), "{\"a\":".repeat(100_000u64)]
+        let refused = 0u64
+        for text in bad {
+            let answer = g.client.exchange(std.bytes.of_str("${text}\n"))?
+            if answer.contains("\"error\"") { refused = refused + 1u64 }
+        }
+        t.equal(refused, bad.len(), "malformed requests are answered with errors")
+        let deep = "${"[".repeat(5000u64)}${"]".repeat(5000u64)}"
+        let answer = g.client.exchange(std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"scene.call\",\"params\":{\"path\":\"/root/Main\",\"method\":\"echo\",\"args\":[${deep}]}}\n"))?
+        t.expect(answer.contains("\"error\""), "a value nested 5000 deep is refused")
+        t.equal(g.client.step_ticks(1u64)?.physics_ticks, 1u64, "and the session goes on")
+
+        let huge = g.client.exchange(std.bytes.of_str("${"x".repeat(9_000_000u64)}\n"))?
+        t.expect(huge.contains("-32002"), "a request over 8 MiB is refused")
+        t.equal(refusal(mut g.client, "time.step_ticks", "{\"count\":1}"), "disconnected", "and ends the connection")
+
+        t.equal(connect_refusal(g.socket, "0123456789abcdef0123", wait), "unauthorized", "a wrong nonce is refused")
+        let silent = bloodot_cli.bridge.Client.open(g.socket, wait)?
+        t.equal(refusal(mut silent, "scene.tree", "{}"), "unauthorized", "a request before hello is refused")
+        t.equal(refusal(mut silent, "scene.tree", "{}"), "disconnected", "and ends the connection")
+        let long = bloodot_cli.bridge.Client.open(g.socket, wait)?
+        t.expect(long.exchange(std.bytes.of_str("x".repeat(5000u64)))?.contains("-32002"), "before hello only 4 KiB are read")
+        long.close()
+
+        let again = bloodot_cli.bridge.Client.connect(g.socket, g.nonce, wait)?
+        t.equal(again.step_ticks(1u64)?.physics_ticks, 1u64, "the right nonce still gets in")
+        again.close()
+    }?
+}
+
+priv fn connect_refusal(socket: str, nonce: str, wait: u64) -> str needs {
+    std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} {
+    try {
+        let c = bloodot_cli.bridge.Client.connect(socket, nonce, wait)?
+        c.close()
+        "ok"
+    } catch { e => e.code.clone() }
+}
+
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.mode & 511u16 } catch { std.sys.IoError { .. } => 0u16 }
+}
+
+priv fn orphans(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let short = game(dev)
+    short.lease_ms = 300u64
+    bloodot_cli.bridge.with_game(short) { mut g =>
+        // Hang up in the middle of a step, as a killed client does.
+        g.client.timeout_ns = 0u64
+        t.equal(refusal(mut g.client, "time.step_ticks", "{\"count\":5000}"), "timed_out", "the client leaves during a step")
+        t.equal(g.wait(10_000_000_000u64)?, std.sys.Exit.Code { code: 4u8 }, "the game ends itself with exit code 4")
+        t.expect(g.log().contains("bridge_orphaned"), "and says bridge_orphaned")
+    }?
+    bloodot_cli.bridge.with_game(short) { mut g =>
+        t.equal(g.wait(10_000_000_000u64)?, std.sys.Exit.Code { code: 4u8 }, "a client that stays connected but silent also loses its lease")
+    }?
+}
+
+priv fn bad_setups(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let slow = game(dev)
+    slow.ticks_per_second = 30u64
+    t.expect(why_not(slow).contains("bridge_not_deterministic"), "--fixed-fps that differs from the physics rate is refused")
+    let weak = game(dev)
+    weak.env = [("BLOODOT_BRIDGE_NONCE", "short")]
+    t.expect(why_not(weak).contains("bridge_config: BLOODOT_BRIDGE_NONCE"), "a short nonce is refused")
+    let public = game(dev)
+    public.env = [("BLOODOT_BRIDGE_SOCKET", "/tmp/bloodot-bridge-check")]
+    t.expect(why_not(public).contains("must be private"), "a socket in a folder others can enter is refused")
+}
+
+/// Starts a game that must fail to serve; returns the error and the game's log.
+priv fn why_not(launch: bloodot_cli.bridge.Launch) -> str needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} {
+    try { bloodot_cli.bridge.with_game(launch) { mut g => "it served" }? } catch { e => "${e.code}: ${e.message}" }
+}
+
+priv fn interactive(mut t: Tally, dev: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let free = game(dev)
+    free.deterministic = false
+    bloodot_cli.bridge.with_game(free) { mut g =>
+        let wait = 5_000_000_000u64
+        t.expect(g.client.hello.mode == "interactive" && !g.client.hello.exact, "hello says interactive, not exact")
+        let a = calls(mut g.client)?
+        std.sys.Clock.sleep(std.time.millis(100))
+        let b = calls(mut g.client)?
+        t.expect(b.0 > a.0 && b.1 > a.1, "the game runs on while the client is idle")
+        t.expect(!nodes(g.client.tree("/root", 9u64)?.root).contains("BloodotBridge"), "the bridge's own node is hidden")
+
+        let first = g.client.step_ticks(0u64)?
+        let was = calls(mut g.client)?
+        let step = g.client.step_ticks(5u64)?
+        let now = calls(mut g.client)?
+        t.expect(!first.exact && !step.exact, "steps say `exact: false`")
+        t.expect(now.0 - was.0 == 5 && step.physics_ticks == 5u64, "a step of 5 ticks runs 5 ticks of the game")
+        let frames = g.client.step_frames(4u64)?
+        let after = calls(mut g.client)?
+        t.expect(after.1 - now.1 == 4 && frames.process_frames == 4u64, "a step of 4 frames runs 4 frames")
+        t.equal(after.0 - now.0, frames.physics_ticks.to_i64(), "and reports the ticks that really ran")
+        std.sys.Clock.sleep(std.time.millis(50))
+        t.equal(calls(mut g.client)?, after, "the game stays held after a step")
+        g.client.resume()?
+        std.sys.Clock.sleep(std.time.millis(50))
+        t.expect(calls(mut g.client)?.0 > after.0, "time.resume lets it run")
+
+        let _ = g.client.step_ticks(1u64)?
+        let held = calls(mut g.client)?
+        g.client.close()
+        // Half a request must not hold up the game either.
+        let half = bloodot_cli.bridge.Client.open(g.socket, 50_000_000u64)?
+        let answer = try { half.exchange(std.bytes.of_str("{\"json"))? } catch { e => e.code.clone() }
+        t.equal(answer, "timed_out", "half a request gets no answer")
+        let next = bloodot_cli.bridge.Client.connect(g.socket, g.nonce, wait)?
+        t.expect(calls(mut next)?.0 > held.0, "a client that leaves lets the game go on")
+        next.quit(0u8)?
+        t.equal(g.wait(wait)?, std.sys.Exit.Code { code: 0u8 }, "session.quit works here too")
+        next.close()
+    }?
+}
+
+priv fn nodes(n: bloodot_cli.bridge.Node) -> str {
+    let out = n.name.clone()
+    for c in n.children { out.push(" ${nodes(c)}") }
+    out
+}
+
+priv fn release(mut t: Tally, project: str) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_cli.bridge.BridgeError } {
+    let launch = game(project)
+    launch.args = ["--headless", "--quit-after", "120"]
+    let why = why_not(launch)
+    t.expect(why.starts_with("game_exited:"), "asked for a bridge, a release game opens no socket")
+    t.expect(why.contains("ready: BloodTicker, bridge class: false"), "though its Blood classes work")
+}

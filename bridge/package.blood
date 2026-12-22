@@ -1,0 +1,14 @@
+Package {
+    name: "bloodot_bridge"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodot", allow_ffi: true }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["bloodot_bridge_*"]
+        common: Link {
+            c_sources: ["csrc/bridge_c.c"]
+        }
+    }
+}
