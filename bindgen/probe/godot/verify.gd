@@ -40,5 +40,9 @@ func run() -> void:
 	expect(probe.name.begins_with("Probe") and probe.name != &"unreachable", "nothing after the trap ran")
 	expect(Performance.get_monitor(Performance.OBJECT_COUNT) == before, "no object leaked")
 
+	var healthy: Node2D = ClassDB.instantiate("GdProbe")
+	root.add_child(healthy)
+	expect(healthy.call("after_a_trap") == "still works", "a refused call does not break the next node's call")
+
 	print("GD TESTS PASSED" if failures == 0 else "GD TESTS FAILED: %d" % failures)
 	quit(0 if failures == 0 else 1)

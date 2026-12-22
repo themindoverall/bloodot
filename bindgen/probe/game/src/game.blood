@@ -138,6 +138,12 @@ pub fn use_after_free(node: gd.Node2D) needs { gd.Godot } {
     node.as_node().set_name("unreachable")
 }
 
+/// A call without text arguments, made after another node's call with one was refused.
+pub fn after_a_trap(node: gd.Node2D) -> str needs { gd.Godot } {
+    node.rotate(0.5)
+    "still works"
+}
+
 /// Nanoseconds per `set_position`, `get_position` and `set_name`.
 pub fn timing(node: gd.Node2D) -> str needs { gd.Godot } {
     let clock = gd.Time.singleton()

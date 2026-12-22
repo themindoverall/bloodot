@@ -187,17 +187,19 @@ static void free_text(char kind, uint64_t *value) {
     else api.free_path(value);
 }
 
+/* Forgets text arguments whose call never took them: it was refused, or Blood trapped first. */
+static void drop_texts(void) {
+    while (t_text_count) {
+        t_text_count--;
+        free_text(t_text_kinds[t_text_count], &t_texts[t_text_count]);
+    }
+}
+
 uint8_t bloodot_ptrcall_text(
     uint32_t id, const uint8_t *spec, size_t spec_len,
     uint32_t index, const uint8_t *s, size_t s_len
 ) {
-    /* A trap between two text arguments leaves the first behind; drop it here. */
-    if (index == 0) {
-        while (t_text_count) {
-            t_text_count--;
-            free_text(t_text_kinds[t_text_count], &t_texts[t_text_count]);
-        }
-    }
+    if (index == 0) drop_texts();
     Entry *e = lookup(id, spec, spec_len);
     if (!e || index >= e->text_count || index != t_text_count) return 0;
     const char *chars = s ? (const char *)s : "";
@@ -320,6 +322,7 @@ uint8_t bloodot_ptrcall(
     switch (e->op) {
         case 'm':
         case 'M':
+            if (e->text_count == 0) drop_texts();
             if (args_len != e->arg_words || t_text_count != e->text_count) {
                 return fail("bloodot_bad_spec", e, "wrong argument count");
             }
