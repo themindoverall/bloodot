@@ -1,0 +1,11 @@
+# `bloodot sync` copies these settings into godot/project.godot.
+[project]
+name = "Bloodot Demo"
+main_scene = "scenes/main.tscn"   # inside godot/
+
+[toolchain]
+godot = "4.8"   # the oldest Godot the game loads in
+
+[display]
+width = 1152
+height = 648

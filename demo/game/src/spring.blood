@@ -1,18 +1,15 @@
 /// `BloodSpring`: a node pulled to a target by a damped spring.
-namespace demo_ext.spring
+namespace game.spring
 
 @derive(bloodot.Signals)
 pub enum Signals {
     Settled { final_position: bloodot.Vector2 }
 }
 
-@derive(Copy, Eq)
-pub enum Phase { Moving, Settled }
-
 /// How many recent positions a spring remembers.
 pub const TRAIL_LEN: u64 = 32
 
-@derive(bloodot.Class)
+@derive(bloodot.Class, std.Json)
 @bloodot.Class(name: "BloodSpring", base: "Node2D")
 pub struct Spring {
     @bloodot.Class(export, hint: "range:1,600,1")
@@ -22,11 +19,7 @@ pub struct Spring {
 
     /// `None` until something sets it; the node then starts at rest where the scene put it.
     pub target: Option<bloodot.Vector2> = .None
-    pub pos_x: f64 = 0.0
-    pub pos_y: f64 = 0.0
-    pub vel_x: f64 = 0.0
-    pub vel_y: f64 = 0.0
-    pub phase: Phase = .Settled
+    pub body: sim.damped.Body = sim.damped.Body {}
     /// Recent positions while moving, oldest first.
     pub trail: Vec<bloodot.Vector2> = []
 }
@@ -38,7 +31,7 @@ pub struct Frame {
     pub just_settled: bool
 }
 
-pub fn Spring.position(s: Spring) -> bloodot.Vector2 { bloodot.Vector2.from_f64(s.pos_x, s.pos_y) }
+pub fn Spring.position(s: Spring) -> bloodot.Vector2 { bloodot.Vector2.from_f64(s.body.x, s.body.y) }
 
 pub fn Spring.ready(mut s: Spring, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
     s.start_at(me.node().get_position())
@@ -52,31 +45,20 @@ pub fn Spring.start_at(mut s: Spring, at: bloodot.Vector2) {
     s.set_target(target)
 }
 
-/// One symplectic Euler step of a damped harmonic oscillator.
 pub fn Spring.physics_process(mut s: Spring, delta: f64) -> Frame {
-    let dt = std.num.clamp(delta, 0.0, 0.05)
     let target = s.target ?? s.position()
-    let tx = target.x.to_f64()
-    let ty = target.y.to_f64()
-    let k = s.stiffness.to_f64()
-    let c = s.damping.to_f64()
-
-    s.vel_x = s.vel_x + (k * (tx - s.pos_x) - c * s.vel_x) * dt
-    s.vel_y = s.vel_y + (k * (ty - s.pos_y) - c * s.vel_y) * dt
-    s.pos_x = s.pos_x + s.vel_x * dt
-    s.pos_y = s.pos_y + s.vel_y * dt
-
-    let distance = std.f64.hypot(tx - s.pos_x, ty - s.pos_y)
-    let speed = std.f64.hypot(s.vel_x, s.vel_y)
-    let just_settled = s.phase == .Moving && distance < 0.5 && speed < 1.0
-    if just_settled { s.rest_at(target) }
-    if s.phase == .Moving {
+    let pull = sim.damped.Pull {
+        x: target.x.to_f64(), y: target.y.to_f64(), stiffness: s.stiffness.to_f64(), damping: s.damping.to_f64(),
+    }
+    let just_settled = s.body.step(pull, std.num.clamp(delta, 0.0, 0.05))
+    if s.body.moving {
         if s.trail.len() == TRAIL_LEN { let _ = s.trail.try_remove(0) }
         s.trail.push(s.position())
+    } else {
+        s.trail.clear()
     }
-
-    let lean = if speed > 5.0 { 0.15 } else { 0.0 }
-    Frame { pos: s.position(), rotation: std.f64.atan2(s.vel_y, s.vel_x) * lean, just_settled }
+    let lean = if s.body.speed() > 5.0 { 0.15 } else { 0.0 }
+    Frame { pos: s.position(), rotation: std.f64.atan2(s.body.vy, s.body.vx) * lean, just_settled }
 }
 
 pub fn Spring.present_physics(me: bloodot.Me<gd.Node2D, Signals>, frame: Frame) needs { bloodot.Scene, gd.Godot } {
@@ -87,11 +69,7 @@ pub fn Spring.present_physics(me: bloodot.Me<gd.Node2D, Signals>, frame: Frame) 
 }
 
 pub fn Spring.rest_at(mut s: Spring, at: bloodot.Vector2) {
-    s.pos_x = at.x.to_f64()
-    s.pos_y = at.y.to_f64()
-    s.vel_x = 0.0
-    s.vel_y = 0.0
-    s.phase = .Settled
+    s.body.rest_at(at.x.to_f64(), at.y.to_f64())
     s.trail.clear()
 }
 
@@ -101,31 +79,26 @@ pub fn Spring.get_target(@bloodot.Method(get: "target") s: Spring) -> bloodot.Ve
 @derive(bloodot.Method)
 pub fn Spring.set_target(@bloodot.Method(set: "target") mut s: Spring, target: bloodot.Vector2) {
     s.target = .Some(target)
-    if s.position().distance_to(target) > 0.5f32 { s.phase = .Moving }
+    if s.position().distance_to(target) > 0.5f32 { s.body.moving = true }
 }
 
 @derive(bloodot.Method)
 pub fn Spring.apply_impulse(mut s: Spring, impulse: bloodot.Vector2) {
-    s.vel_x = s.vel_x + impulse.x.to_f64()
-    s.vel_y = s.vel_y + impulse.y.to_f64()
-    s.phase = .Moving
+    s.body.push(impulse.x.to_f64(), impulse.y.to_f64())
 }
 
+/// Ends all motion on the target. The next tick shows it.
 @derive(bloodot.Method)
-pub fn Spring.snap_to_target(mut s: Spring, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
-    s.rest_at(s.target ?? s.position())
-    me.node().set_position(s.position())
-    me.node().set_rotation(0.0)
-}
+pub fn Spring.snap_to_target(mut s: Spring) { s.rest_at(s.target ?? s.position()) }
 
 @derive(bloodot.Method)
-pub fn Spring.get_velocity(s: Spring) -> bloodot.Vector2 { bloodot.Vector2.from_f64(s.vel_x, s.vel_y) }
+pub fn Spring.get_velocity(s: Spring) -> bloodot.Vector2 { bloodot.Vector2.from_f64(s.body.vx, s.body.vy) }
 
 @derive(bloodot.Method)
-pub fn Spring.get_kinetic_energy(s: Spring) -> f64 { 0.5 * (s.vel_x * s.vel_x + s.vel_y * s.vel_y) }
+pub fn Spring.get_kinetic_energy(s: Spring) -> f64 { s.body.kinetic_energy() }
 
 @derive(bloodot.Method)
-pub fn Spring.is_settled(s: Spring) -> bool { s.phase == .Settled }
+pub fn Spring.is_settled(s: Spring) -> bool { !s.body.moving }
 
 @derive(bloodot.Method)
 pub fn Spring.get_trail_length(s: Spring) -> i64 { s.trail.len().to_i64() }

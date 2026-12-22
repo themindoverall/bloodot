@@ -33,7 +33,7 @@ pub fn Hub.draw(s: Hub, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scen
 pub fn Hub.get_seen(s: Hub) -> str { std.text.join(s.seen, "|") }
 
 priv fn probe_at(me: bloodot.Me<gd.Node2D, Signals>, path: str) -> bloodot.Peer<fixtures.probe.Probe> needs { gd.Godot } {
-    gd.peer(me.node().as_node().get_node_or_null(path) ?? me.node().as_node())
+    gd.peer_at(me.node().as_node(), path)
 }
 
 /// Adds to the count of the probe at `path` and returns it, or -1 if there is no such probe.

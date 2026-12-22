@@ -5,12 +5,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 FLAGS=()
 [[ "${1:-}" == "--release" ]] && FLAGS=(--release)
-mkdir -p .bloodot/release_game/bin demo/bin testbed/godot/bin testbed/godot_dev/bin
+mkdir -p .bloodot/release_game/bin testbed/godot/bin testbed/godot_dev/bin
 
 echo "[1/5] Generating the Godot bindings and glue..."
 bindgen/generate.sh
 blood build bloodot_cli.main -o .bloodot/bloodot
-.bloodot/bloodot gen demo_ext -o demo_glue
 .bloodot/bloodot gen fixtures -o testbed/fixtures_glue
 .bloodot/bloodot gen fixtures -o testbed/fixtures_dev_glue --bridge --build-hash testbed-1
 
@@ -22,7 +21,6 @@ echo "[3/5] Running unit tests and building extensions..."
 cp testbed/godot_dev/{project.godot,main.tscn,main.gd} testbed/godot/fixtures.gdextension .bloodot/release_game/
 jobs=()
 blood test & jobs+=($!)
-blood build demo_glue "${FLAGS[@]}" --emit cdylib -o demo/bin/libbloodot_demo.so & jobs+=($!)
 blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so & jobs+=($!)
 blood build fixtures_dev_glue --emit cdylib -o testbed/godot_dev/bin/libfixtures_dev.so & jobs+=($!)
 blood build fixtures_glue --release --emit cdylib -o .bloodot/release_game/bin/libfixtures.so & jobs+=($!)
@@ -50,7 +48,15 @@ in_godot() { # project extension script
 }
 in_godot testbed/godot fixtures.gdextension verify_runtime.gd > .bloodot/runtime.log 2>&1 &
 runtime=$!
-in_godot demo bloodot_demo.gdextension scripts/verify_headless.gd > .bloodot/demo.log 2>&1 &
+# The demo is a project like any other: test it, play it for two seconds, and build what would ship.
+demo() {
+    cd demo
+    ../.bloodot/bloodot test
+    ../.bloodot/bloodot run --headless --timeout 60 -- --quit-after 120
+    ../.bloodot/bloodot build "${FLAGS[@]}"
+    echo "DEMO TESTS PASSED"
+}
+(set -e; demo) > .bloodot/demo.log 2>&1 &
 demo=$!
 list_extension testbed/godot_dev fixtures_dev.gdextension
 list_extension .bloodot/release_game fixtures.gdextension
@@ -79,7 +85,7 @@ echo "--- generated bindings tests"
 cat .bloodot/gd-verify.log
 # --quit-after exits 0, so a pass needs each suite's own last line.
 grep -q "RUNTIME TESTS PASSED" .bloodot/runtime.log || status=1
-grep -q "INTEGRATION TESTS PASSED" .bloodot/demo.log || status=1
+grep -q "DEMO TESTS PASSED" .bloodot/demo.log || status=1
 grep -q "BRIDGE TESTS PASSED" .bloodot/bridge.log || status=1
 grep -q "END-TO-END TESTS PASSED" .bloodot/e2e.log || status=1
 grep -q "GD TESTS PASSED" .bloodot/gd-verify.log || status=1

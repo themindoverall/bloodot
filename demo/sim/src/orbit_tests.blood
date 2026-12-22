@@ -1,0 +1,18 @@
+namespace sim.orbit
+
+test "an orbit completes a lap and adds up its distance" {
+    let path = Path { center: Point { x: 0.0, y: 0.0 }, radius: 100.0, pulse: 0.0, speed: TAU }
+    let o = Orbit {}
+    let laps: i64 = 0
+    for _ in 0..101 { if o.step(path, 0.01).lapped { laps = laps + 1 } }
+    assert o.laps == 1 && laps == 1
+    // The circumference is about 628.3; the first step has nothing to measure from.
+    assert o.distance > 620.0 && o.distance < 635.0
+}
+
+test "laps count in both directions" {
+    let path = Path { center: Point { x: 0.0, y: 0.0 }, radius: 1.0, pulse: 0.0, speed: -TAU }
+    let o = Orbit {}
+    for _ in 0..25 { let _ = o.step(path, 0.1) }
+    assert o.laps == 3
+}

@@ -1,0 +1,144 @@
+/// Plays the demo in Godot, through the keys, the mouse, and what Godot itself sees of the nodes.
+namespace tests
+
+const MAIN: str = "/root/Main"
+const ORBITER: str = "/root/Main/Orbiter"
+const SPRING: str = "/root/Main/SpringFollower"
+const LABEL: str = "/root/Main/HudLayer/HudLabel"
+
+priv fn number(x: f64) -> std.json.Value { std.json.Value.parse("${x}") ?? .Null }
+
+priv fn point(x: f64, y: f64) -> std.json.Value { std.json.Value.parse("{\"Vector2\":[${x},${y}]}") ?? .Null }
+
+/// The names of the signals in `events`, and the arguments of the last one.
+priv fn signals(events: bloodot_client.Events) -> (Vec<str>, str) {
+    let names: Vec<str> = []
+    let last = ""
+    for e in events.events {
+        if e is .Signal { signal, args, .. } {
+            names.push(signal.clone())
+            last = std.text.join([a.encode() for a in args], " ")
+        }
+    }
+    (names, last)
+}
+
+@tag("godot")
+test "the scene holds the Blood classes, and a spring on its target stays there" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let main = g.client.tree("/root", 2u64)?.root.children[0].clone()
+            assert main.class == "BloodDemo"
+            let classes = ["${n.name}: ${n.class}" for n in main.children]
+            assert classes.contains("Orbiter: BloodOrbiter") && classes.contains("SpringFollower: BloodSpring")
+            let _ = g.client.step_ticks(5u64)?
+            assert signals(g.client.events(0u64, ["signal"])?).0.len() == 0u64
+            assert g.client.call(SPRING, "is_settled", [])?.encode() == "true"
+        }?
+    }
+}
+
+@tag("godot")
+test "Godot reads and writes the exported fields" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            assert g.client.set(ORBITER, "orbit_radius", number(120.0))?.as_f64() == Option.Some(120.0)
+            assert g.client.set(ORBITER, "pulse_amplitude", number(15.0))?.as_f64() == Option.Some(15.0)
+            assert g.client.set(ORBITER, "center", point(300.0, 200.0))?.encode() == point(300.0, 200.0).encode()
+            let o: game.orbiter.Orbiter = g.client.state(ORBITER)?
+            assert o.orbit_radius == 120.0f32 && o.pulse_amplitude == 15.0f32
+            assert o.center == bloodot.Vector2.new(300.0f32, 200.0f32)
+        }?
+    }
+}
+
+@tag("godot")
+test "the orbiter turns, and each lap reaches the text" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let _ = g.client.set(ORBITER, "orbit_speed", number(10.0))?
+            assert g.client.call(ORBITER, "boost", [number(1.1)])?.as_f64() == Option.Some(11.0)
+            let before = g.client.properties(ORBITER, ["position"])?.properties
+            let _ = g.client.step_ticks(40u64)?
+            assert g.client.properties(ORBITER, ["position"])?.properties != before
+
+            let o: game.orbiter.Orbiter = g.client.state(ORBITER)?
+            assert o.get_lap_count() == 1 && o.get_total_distance() > 900.0
+            assert signals(g.client.events(0u64, ["signal"])?).0 == ["lap_completed"]
+            let summary = g.client.call(ORBITER, "get_summary", [])?.as_str() ?? ""
+            assert summary.starts_with("BloodOrbiter | laps=1 | speed=11.0 rad/s")
+
+            let shown = g.client.properties(LABEL, ["text"])?.properties
+            let text = (shown.get("text") ?? std.json.Value.Null).as_str() ?? ""
+            assert text.contains("Godot 4.8") && text.contains("laps=1 | speed=11.0")
+            assert text.contains("Last Blood Signal: Signal lap_completed(lap=1, distance=")
+        }?
+    }
+}
+
+@tag("godot")
+test "a push moves the spring until it settles on its target" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let _ = g.client.set(SPRING, "stiffness", number(220.0))?
+            let _ = g.client.set(SPRING, "damping", number(26.0))?
+            let _ = g.client.set(SPRING, "target", point(640.0, 360.0))?
+            let _ = g.client.call(SPRING, "apply_impulse", [point(180.0, -90.0)])?
+            let s: game.spring.Spring = g.client.state(SPRING)?
+            assert !s.is_settled() && s.get_kinetic_energy() > 10000.0 && s.get_velocity().length() > 150.0f32
+
+            let _ = g.client.step_ticks(240u64)?
+            let s: game.spring.Spring = g.client.state(SPRING)?
+            assert s.is_settled()
+            let place = g.client.properties(SPRING, ["position"])?.properties
+            assert (place.get("position") ?? std.json.Value.Null).encode() == point(640.0, 360.0).encode()
+
+            let settled = g.client.events(0u64, ["signal"])?
+            let names = [n.clone() for n in signals(settled).0 if n == "settled"]
+            assert names.len() == 1u64
+            let demo: game.demo.Demo = g.client.state(MAIN)?
+            assert demo.settle_events == 1
+        }?
+    }
+}
+
+@tag("godot")
+test "the left button sends the spring somewhere, the right one pushes it" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            g.client.click("left", 800.0, 200.0)?
+            let s: game.spring.Spring = g.client.state(SPRING)?
+            assert s.target == Option.Some(bloodot.Vector2.new(800.0f32, 200.0f32)) && !s.is_settled()
+            let _ = g.client.step_ticks(240u64)?
+            let s: game.spring.Spring = g.client.state(SPRING)?
+            assert s.is_settled() && s.position() == bloodot.Vector2.new(800.0f32, 200.0f32)
+
+            g.client.click("right", 900.0, 200.0)?
+            let s: game.spring.Spring = g.client.state(SPRING)?
+            assert s.get_velocity() == bloodot.Vector2.new(650.0f32, 0.0f32) && !s.is_settled()
+        }?
+    }
+}
+
+@tag("godot")
+test "Space speeds the orbiter up, B turns it, R starts again" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            g.client.key("Space", true)?
+            let o: game.orbiter.Orbiter = g.client.state(ORBITER)?
+            assert o.orbit_speed == 2.0f32
+            g.client.key("Space", false)?
+            g.client.key("B", true)?
+            g.client.click("left", 100.0, 100.0)?
+            let _ = g.client.step_ticks(20u64)?
+            let o: game.orbiter.Orbiter = g.client.state(ORBITER)?
+            assert o.orbit_speed == -2.0f32 && o.get_total_distance() > 10.0
+
+            g.client.key("R", true)?
+            let o: game.orbiter.Orbiter = g.client.state(ORBITER)?
+            let s: game.spring.Spring = g.client.state(SPRING)?
+            assert o.orbit_speed == 1.6f32 && o.get_total_distance() == 0.0
+            assert s.is_settled() && s.position() == o.center && s.target == Option.Some(o.center)
+        }?
+    }
+}

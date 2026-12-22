@@ -207,6 +207,11 @@ pub fn handle<T: Class>(obj: bloodot.ObjectPtr) -> T needs { bloodot.Ptrcall } {
 /// A node of the game's own class `T`, to read and change its state: see [[bloodot.Peer]].
 pub fn peer<T, F: Class>(node: F) -> bloodot.Peer<T> { bloodot.Peer.of(Class.obj(node).id) }
 
+/// [[peer]] for the node at `path`, seen from `node`. If none is there, the peer gives `None`.
+pub fn peer_at<T>(node: Node, path: str) -> bloodot.Peer<T> needs { Godot } {
+    match node.get_node_or_null(path) { .Some(n) => peer(n), .None => bloodot.Peer.of(0u64) }
+}
+
 // -------- ownership --------
 
 /// A strong reference to a `RefCounted` object. Release it, or share it and release both.

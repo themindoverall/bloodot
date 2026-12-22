@@ -1,0 +1,58 @@
+namespace game
+
+test "an orbiter tells of each lap" {
+    let s = orbiter.Orbiter { orbit_speed: bloodot.TAU.to_f32(), pulse_amplitude: 0.0f32 }
+    let laps: i64 = 0
+    for _ in 0..101 { if s.process(0.01).lap is .Some(_) { laps = laps + 1 } }
+    assert laps == 1 && s.get_lap_count() == 1
+}
+
+test "boost clamps the speed and a reset keeps it" {
+    let s = orbiter.Orbiter {}
+    assert s.boost(100.0) == 12.0
+    let _ = s.process(1.0)
+    s.reset_orbit()
+    assert s.get_lap_count() == 0 && s.get_total_distance() == 0.0
+    assert s.orbit_speed == 12.0f32
+}
+
+test "the summary keeps the sign of slow reverse speeds" {
+    assert orbiter.Orbiter { orbit_speed: -0.5f32 }.get_summary().contains("speed=-0.5 rad/s")
+    assert text.tenths(-0.04) == "0.0" && text.tenths(12.36) == "12.4"
+}
+
+test "a spring reaches its target and forgets its trail there" {
+    let s = spring.Spring {}
+    s.set_target(bloodot.Vector2.new(100.0f32, 0.0f32))
+    assert !s.is_settled()
+    let settled: i64 = 0
+    for _ in 0..300 {
+        if s.physics_process(1.0 / 60.0).just_settled { settled = settled + 1 }
+        assert s.trail.len() <= spring.TRAIL_LEN
+    }
+    assert settled == 1 && s.is_settled() && s.trail.len() == 0
+    assert s.position() == bloodot.Vector2.new(100.0f32, 0.0f32)
+}
+
+test "a spring placed on its target starts settled, elsewhere it starts moving" {
+    let here = bloodot.Vector2.new(576.0f32, 324.0f32)
+    let s = spring.Spring {}
+    s.set_target(here)
+    s.start_at(here)
+    assert s.is_settled()
+    assert !s.physics_process(1.0 / 60.0).just_settled
+
+    let far = spring.Spring {}
+    far.set_target(here)
+    far.start_at(bloodot.Vector2.zero())
+    assert !far.is_settled()
+}
+
+test "the text tells what each part does" {
+    let s = spring.Spring {}
+    s.apply_impulse(bloodot.Vector2.new(30.0f32, -40.0f32))
+    let lines = demo.hud("4.8.0", orbiter.Orbiter {}, s, "none yet").lines()
+    assert lines.len() == 5u64
+    assert lines[2] == "BloodSpring | state=moving | vel=(30.0, -40.0) | KE=1250.0"
+    assert lines[3] == "Last Blood Signal: none yet"
+}

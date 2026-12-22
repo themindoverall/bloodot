@@ -1,0 +1,113 @@
+/// `BloodDemo`: the scene's root. It takes the input, draws the orbit and the spring's target, and
+/// writes the text at the top.
+namespace game.demo
+
+@derive(bloodot.Class, std.Json)
+@bloodot.Class(name: "BloodDemo", base: "Node2D")
+pub struct Demo {
+    /// The latest signal of the orbiter or the spring, in words.
+    pub last_event: str = "waiting for first lap..."
+    pub settle_events: i64 = 0
+}
+
+/// How fast a right click pushes the spring, in pixels per second.
+const PUSH: f32 = 650.0f32
+
+priv fn orbiter(me: bloodot.Me<gd.Node2D, bloodot.NoSignals>) -> bloodot.Peer<game.orbiter.Orbiter> needs { gd.Godot } {
+    gd.peer_at(me.node().as_node(), "Orbiter")
+}
+
+priv fn spring(me: bloodot.Me<gd.Node2D, bloodot.NoSignals>) -> bloodot.Peer<game.spring.Spring> needs { gd.Godot } {
+    gd.peer_at(me.node().as_node(), "SpringFollower")
+}
+
+// -------- signals, connected in scenes/main.tscn --------
+
+@derive(bloodot.Method)
+pub fn Demo.on_lap_completed(mut s: Demo, lap_count: i64, total_distance: f64) {
+    s.last_event = "Signal lap_completed(lap=${lap_count}, distance=${game.text.tenths(total_distance)} px)"
+}
+
+@derive(bloodot.Method)
+pub fn Demo.on_settled(mut s: Demo, at: bloodot.Vector2) {
+    s.settle_events = s.settle_events + 1
+    s.last_event = "Signal settled #${s.settle_events} at ${point(at)}"
+}
+
+// -------- input --------
+
+pub fn Demo.unhandled_input(
+    mut s: Demo, me: bloodot.Me<gd.Node2D, bloodot.NoSignals>, event: gd.InputEvent,
+) needs { bloodot.Scene, gd.Godot } {
+    if !event.is_pressed() || event.is_echo() { return }
+    let button: Option<gd.InputEventMouseButton> = gd.cast(event)
+    if button is .Some(b) {
+        let at = b.as_input_event_mouse().get_position()
+        match b.get_button_index() {
+            .Left => { let _ = spring(me).with { mut o => o.set_target(at) } },
+            .Right => {
+                let _ = spring(me).with { mut o => o.apply_impulse(at.sub(o.position()).normalized().scale(PUSH)) }
+            },
+            _ => (),
+        }
+    }
+    let key: Option<gd.InputEventKey> = gd.cast(event)
+    if key is .Some(k) {
+        match k.get_keycode() {
+            .KeySpace => { let _ = orbiter(me).with { mut o => o.boost(1.25) } },
+            .KeyB => { let _ = orbiter(me).with { mut o => o.boost(-1.0) } },
+            .KeyR => reset(orbiter(me), spring(me)),
+            _ => (),
+        }
+    }
+}
+
+priv fn reset(orbiter: bloodot.Peer<game.orbiter.Orbiter>, spring: bloodot.Peer<game.spring.Spring>) needs { bloodot.Scene } {
+    let center = orbiter.with { mut o =>
+        o.reset_orbit()
+        o.orbit_speed = 1.6f32
+        o.center
+    }
+    let .Some(home) = center else { return }
+    let _ = spring.with { mut o =>
+        o.set_target(home)
+        o.snap_to_target()
+    }
+}
+
+// -------- showing --------
+
+pub fn Demo.process(mut s: Demo, me: bloodot.Me<gd.Node2D, bloodot.NoSignals>, delta: f64) needs { bloodot.Scene, gd.Godot } {
+    me.node().as_canvas_item().queue_redraw()
+    let .Some(o) = orbiter(me).read() else { return }
+    let .Some(p) = spring(me).read() else { return }
+    let .Some(node) = me.node().as_node().get_node("HudLayer/HudLabel") else { return }
+    let label: Option<gd.Label> = gd.cast(node)
+    if label is .Some(l) { l.set_text(hud(bloodot.Scene.godot_version().to_str(), o, p, s.last_event)) }
+}
+
+pub fn Demo.draw(s: Demo, me: bloodot.Me<gd.Node2D, bloodot.NoSignals>) needs { bloodot.Scene, gd.Godot } {
+    let .Some(o) = orbiter(me).read() else { return }
+    let .Some(p) = spring(me).read() else { return }
+    let canvas = me.node().as_canvas_item()
+    let target = p.get_target()
+    canvas.draw_arc(
+        o.center, o.orbit_radius.to_f64(), 0.0, bloodot.TAU, 96, bloodot.Color.rgba(0.28f32, 0.55f32, 0.75f32, 0.35f32), 2.0, true,
+    )
+    canvas.draw_line(target, p.position(), bloodot.Color.rgba(0.32f32, 0.78f32, 1.0f32, 0.5f32), 2.0, true)
+    canvas.draw_circle(target, 5.0, bloodot.Color.rgba(0.95f32, 0.35f32, 0.42f32, 0.8f32), true, -1.0, false)
+}
+
+/// The text at the top of the window.
+pub fn hud(godot: str, orbiter: game.orbiter.Orbiter, spring: game.spring.Spring, last_event: str) -> str {
+    let phase = if spring.is_settled() { "settled" } else { "moving" }
+    std.text.join([
+        "Bloodot — Blood-lang GDExtension on Godot ${godot}",
+        orbiter.get_summary(),
+        "BloodSpring | state=${phase} | vel=${point(spring.get_velocity())} | KE=${game.text.tenths(spring.get_kinetic_energy())}",
+        "Last Blood Signal: ${last_event}",
+        "Controls: [LMB] Set Spring Target  |  [RMB] Impulse  |  [Space] Boost  |  [B] Reverse  |  [R] Reset",
+    ], "\n")
+}
+
+priv fn point(v: bloodot.Vector2) -> str { "(${game.text.tenths(v.x.to_f64())}, ${game.text.tenths(v.y.to_f64())})" }

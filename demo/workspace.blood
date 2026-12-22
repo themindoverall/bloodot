@@ -1,0 +1,8 @@
+// glue/ and the folders in .bloodot/ are written by `bloodot sync`. Blood cannot load this workspace
+// without them, so on a fresh clone run that first.
+Workspace {
+    members: [
+        "sim", "game", "tests", "glue",
+        ".bloodot/bloodot", ".bloodot/gd", ".bloodot/bridge", ".bloodot/client", ".bloodot/dev_glue",
+    ]
+}

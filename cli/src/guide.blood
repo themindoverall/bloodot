@@ -91,13 +91,14 @@ priv fn classes() -> str {
     let source = bloodot_cli.scaffold.GAME
     let out = "# Classes\n\nGive each class a namespace of its own. Every field needs a default. Only fields marked `export`\nreach Godot; the others can hold any owned Blood data.\n\n"
     out.push(excerpt(source, "@derive(bloodot.Signals)", "/// What one tick shows."))
-    out.push("\nHooks are found by name: `enter_tree`, `ready`, `process`, `physics_process`, `exit_tree`.\n\n")
+    out.push("\nHooks are found by name: `enter_tree`, `ready`, `process`, `physics_process`, `exit_tree`,\n`input`, `unhandled_input`, `draw`. The input hooks also take `event: gd.InputEvent`, and\n`gd.cast` tells which kind it is. `draw` takes `(s, me)`: it cannot change the state.\n\n")
     out.push(excerpt(source, "pub fn Ball.ready", "pub fn Ball.start_at"))
     out.push("\n`me.node()` is the class's own node, and `gd` holds Godot's API under snake_case names. Methods of\nan ancestor need a step up first: `me.node().as_node().get_name()`. To find one, search the\ngenerated source: `grep -rn 'fn Timer\\.' .bloodot/gd/src`.\n")
     out.push("\nWith a `present` function, `process` takes no engine and returns the frame to show, so tests can\ncall it. `present_physics` does the same for `physics_process`.\n\n")
     out.push(excerpt(source, "/// Moves the ball.", "@derive(bloodot.Method)"))
     out.push("\nA derived method can be called from GDScript:\n\n")
     out.push(excerpt(source, "@derive(bloodot.Method)", ""))
+    out.push("\nAnother node of a class of yours is a peer: `let ball: bloodot.Peer<Ball> = gd.peer_at(node, \"Ball\")`.\n`ball.with { mut b => .. }` runs code on its state, and `ball.read()` copies it. Both give `None` if\nthe node is not there or is in the middle of a call.\n")
     out
 }
 
@@ -119,6 +120,8 @@ properties(path, names)         read Godot properties
 set(path, name, value)          set one
 call(path, method, args)        call any method, also GDScript's
 state<T>(path)                  read a class's own fields; the class must derive std.Json
+key(name, pressed)              press or release a key: `Space`, `R`, `Escape`
+click(button, x, y)             click `left`, `right` or `middle` at a point of the window
 step_ticks(n), step_frames(n)   let time pass; the game stands still in between
 snapshot(), restore(s)          save and load the state of every class that derives std.Json
 events(since, kinds)            what happened: `log`, `trap`, `signal`

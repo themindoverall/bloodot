@@ -1,0 +1,10 @@
+/// Numbers for the screen.
+namespace game.text
+
+/// `x` with one decimal: `-0.5`. Never `-0.0`.
+pub fn tenths(x: f64) -> str {
+    let n = std.f64.round(x * 10.0).to_i64()
+    let sign = if n < 0 { "-" } else { "" }
+    let abs = if n < 0 { -n } else { n }
+    "${sign}${abs / 10}.${abs % 10}"
+}

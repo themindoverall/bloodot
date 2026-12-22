@@ -1,6 +1,7 @@
 namespace bloodot
 
-/// Another node, of the game's own class `T`. Get one with `gd.peer(node)`. It does not keep the
+/// Another node, of the game's own class `T`. Get one with `gd.peer(node)` or
+/// `gd.peer_at(node, path)`. It does not keep the
 /// node alive.
 ///
 /// It reaches the node's state directly, so calls are checked by the compiler and pass through no

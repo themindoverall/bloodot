@@ -1,0 +1,39 @@
+/// A body pulled to a target by a damped spring.
+namespace sim.damped
+
+@derive(std.Json)
+pub struct Body {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub vx: f64 = 0.0
+    pub vy: f64 = 0.0
+    pub moving: bool = false
+}
+
+@derive(Copy)
+pub struct Pull { pub x: f64, pub y: f64, pub stiffness: f64, pub damping: f64 }
+
+/// One symplectic Euler step. True when the body came to rest on the target in it.
+pub fn Body.step(mut b: Body, pull: Pull, dt: f64) -> bool {
+    b.vx = b.vx + (pull.stiffness * (pull.x - b.x) - pull.damping * b.vx) * dt
+    b.vy = b.vy + (pull.stiffness * (pull.y - b.y) - pull.damping * b.vy) * dt
+    b.x = b.x + b.vx * dt
+    b.y = b.y + b.vy * dt
+    let settled = b.moving && b.distance_to(pull.x, pull.y) < 0.5 && b.speed() < 1.0
+    if settled { b.rest_at(pull.x, pull.y) }
+    settled
+}
+
+pub fn Body.rest_at(mut b: Body, x: f64, y: f64) { b = Body { x, y } }
+
+pub fn Body.push(mut b: Body, vx: f64, vy: f64) {
+    b.vx = b.vx + vx
+    b.vy = b.vy + vy
+    b.moving = true
+}
+
+pub fn Body.speed(b: Body) -> f64 { std.f64.hypot(b.vx, b.vy) }
+
+pub fn Body.distance_to(b: Body, x: f64, y: f64) -> f64 { std.f64.hypot(x - b.x, y - b.y) }
+
+pub fn Body.kinetic_energy(b: Body) -> f64 { 0.5 * (b.vx * b.vx + b.vy * b.vy) }

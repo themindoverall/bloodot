@@ -1,0 +1,91 @@
+/// `BloodOrbiter`: a node that circles a center with a pulsing radius.
+namespace game.orbiter
+
+@derive(bloodot.Signals)
+pub enum Signals {
+    LapCompleted { lap_count: i64, total_distance: f64 }
+}
+
+@derive(bloodot.Class, std.Json)
+@bloodot.Class(name: "BloodOrbiter", base: "Node2D")
+pub struct Orbiter {
+    @bloodot.Class(export, hint: "range:20,450,1")
+    pub orbit_radius: f32 = 165.0f32
+    @bloodot.Class(export, hint: "range:-12,12,0.1")
+    pub orbit_speed: f32 = 1.6f32
+    @bloodot.Class(export, hint: "range:0,120,1")
+    pub pulse_amplitude: f32 = 24.0f32
+    @bloodot.Class(export)
+    pub center: bloodot.Vector2 = bloodot.Vector2.new(576.0f32, 324.0f32)
+
+    pub orbit: sim.orbit.Orbit = sim.orbit.Orbit {}
+}
+
+@derive(Copy)
+pub struct Lap { pub count: i64, pub distance: f64 }
+
+/// What one tick shows.
+@derive(Copy)
+pub struct Frame {
+    pub pos: bloodot.Vector2
+    pub rotation: f64
+    pub color: bloodot.Color
+    pub lap: Option<Lap>
+}
+
+pub fn Orbiter.ready(mut s: Orbiter, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    let node = me.node()
+    node.set_position(bloodot.Vector2.new(s.center.x + s.orbit_radius, s.center.y))
+    if !gd.Engine.singleton().is_editor_hint() {
+        bloodot.Scene.print("[BloodOrbiter] ready on '${node.as_node().get_name()}'")
+    }
+}
+
+/// Moves along the orbit. Touches no engine state, so tests call it directly.
+pub fn Orbiter.process(mut s: Orbiter, delta: f64) -> Frame {
+    let path = sim.orbit.Path {
+        center: sim.orbit.Point { x: s.center.x.to_f64(), y: s.center.y.to_f64() },
+        radius: s.orbit_radius.to_f64(), pulse: s.pulse_amplitude.to_f64(), speed: s.orbit_speed.to_f64(),
+    }
+    let step = s.orbit.step(path, std.num.max(delta, 0.0))
+    Frame {
+        pos: bloodot.Vector2.from_f64(step.at.x, step.at.y),
+        rotation: s.orbit.angle + bloodot.PI * 0.5,
+        color: bloodot.Color.from_hsv(s.orbit.angle / bloodot.TAU, 0.72, 1.0, 1.0),
+        lap: if step.lapped { .Some(Lap { count: s.orbit.laps, distance: s.orbit.distance }) } else { .None },
+    }
+}
+
+pub fn Orbiter.present(me: bloodot.Me<gd.Node2D, Signals>, frame: Frame) needs { bloodot.Scene, gd.Godot } {
+    let node = me.node()
+    node.set_position(frame.pos)
+    node.set_rotation(frame.rotation)
+    node.as_canvas_item().set_modulate(frame.color)
+    if frame.lap is .Some(lap) {
+        me.emit(.LapCompleted { lap_count: lap.count, total_distance: lap.distance })
+    }
+}
+
+/// Starts again from the beginning, keeping the exported settings.
+@derive(bloodot.Method)
+pub fn Orbiter.reset_orbit(mut s: Orbiter) { s.orbit = sim.orbit.Orbit {} }
+
+/// Multiplies the speed, up to 12 rad/s either way, and returns the new one.
+@derive(bloodot.Method)
+pub fn Orbiter.boost(mut s: Orbiter, multiplier: f64) -> f64 {
+    let speed = std.num.clamp(s.orbit_speed.to_f64() * multiplier, -12.0, 12.0)
+    s.orbit_speed = speed.to_f32()
+    speed
+}
+
+@derive(bloodot.Method)
+pub fn Orbiter.get_lap_count(s: Orbiter) -> i64 { s.orbit.laps }
+
+@derive(bloodot.Method)
+pub fn Orbiter.get_total_distance(s: Orbiter) -> f64 { s.orbit.distance }
+
+@derive(bloodot.Method)
+pub fn Orbiter.get_summary(s: Orbiter) -> str {
+    let distance = std.f64.round(s.orbit.distance).to_i64()
+    "BloodOrbiter | laps=${s.orbit.laps} | speed=${game.text.tenths(s.orbit_speed.to_f64())} rad/s | dist=${distance} px"
+}

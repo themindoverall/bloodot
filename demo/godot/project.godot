@@ -6,8 +6,7 @@ config_version=5
 
 [application]
 
-config/name="Bloodot GDExtension Demo"
-config/description="Godot 4.8 demo project powered by a Blood-lang GDExtension (bloodot)"
+config/name="Bloodot Demo"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 config/icon="res://icon.svg"

@@ -1,6 +1,5 @@
 .blood/
 .bloodot/
-demo/.godot/
 testbed/godot/.godot/
 testbed/godot_dev/.godot/
 *.so

@@ -1,0 +1,9 @@
+# Written again by `bloodot sync` and `bloodot build`.
+/.blood/
+/.bloodot/
+/glue/
+/godot/_gen/
+# Godot's own cache.
+/godot/.godot/
+# This repository changes its runtime with every edit, so the demo locks nothing.
+/bloodot.lock

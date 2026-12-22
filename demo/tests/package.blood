@@ -1,0 +1,10 @@
+// Tests that play the whole game in Godot. `bloodot test` runs them.
+Package {
+    name: "tests"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodot_client" }
+        Dep { name: "game" }
+        Dep { name: "bloodot" }
+    ]
+}

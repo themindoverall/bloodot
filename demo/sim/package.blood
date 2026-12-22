@@ -1,0 +1,6 @@
+// The rules of the game: no engine, no capabilities.
+Package {
+    name: "sim"
+    version: "0.1.0"
+    caps: []
+}

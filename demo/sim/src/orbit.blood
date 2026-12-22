@@ -1,0 +1,47 @@
+/// A point that circles a center on a pulsing radius.
+namespace sim.orbit
+
+const TAU: f64 = 6.28318530717958647692
+
+@derive(Copy, Eq, std.Json)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy)
+pub struct Path {
+    pub center: Point
+    pub radius: f64
+    /// How far the radius grows and shrinks.
+    pub pulse: f64
+    /// Radians per second; negative turns the other way.
+    pub speed: f64
+}
+
+@derive(std.Json)
+pub struct Orbit {
+    pub angle: f64 = 0.0
+    pub elapsed: f64 = 0.0
+    pub distance: f64 = 0.0
+    pub laps: i64 = 0
+    /// Where the last step ended; `None` before the first one, so the jump there is not travel.
+    pub last: Option<Point> = .None
+}
+
+@derive(Copy)
+pub struct Step { pub at: Point, pub lapped: bool }
+
+pub fn Orbit.step(mut o: Orbit, path: Path, dt: f64) -> Step {
+    o.elapsed = o.elapsed + dt
+    let before = std.f64.floor(o.angle / TAU).to_i64()
+    o.angle = o.angle + path.speed * dt
+    let after = std.f64.floor(o.angle / TAU).to_i64()
+
+    let r = path.radius + path.pulse * std.f64.sin(o.elapsed * 3.0)
+    let at = Point { x: path.center.x + r * std.f64.cos(o.angle), y: path.center.y + r * std.f64.sin(o.angle) }
+    if o.last is .Some(last) { o.distance = o.distance + std.f64.hypot(at.x - last.x, at.y - last.y) }
+    o.last = .Some(at)
+
+    // Laps count in both directions.
+    let turned = if after > before { after - before } else { before - after }
+    o.laps = o.laps + turned
+    Step { at, lapped: turned > 0 }
+}
