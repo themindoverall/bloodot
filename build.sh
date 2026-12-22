@@ -22,7 +22,7 @@ echo "[4/5] Building extensions..."
 blood build demo_glue "${FLAGS[@]}" --emit cdylib -o demo/bin/libbloodot_demo.so
 blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so
 
-echo "[5/5] Testing in Godot, and testing the command line end to end..."
+echo "[5/5] Testing in Godot, the command line end to end, and the generated bindings..."
 # Godot only loads an extension it has listed. --quit-after stops a run whose script never quits.
 in_godot() { # project extension script
     mkdir -p "$1/.godot"
@@ -35,18 +35,25 @@ in_godot demo bloodot_demo.gdextension scripts/verify_headless.gd > .bloodot/dem
 demo=$!
 cli/e2e.sh .bloodot/bloodot > .bloodot/e2e.log 2>&1 &
 e2e=$!
+# Nothing else uses this workspace's Blood store now; the bindings check their own copy.
+bindgen/verify.sh > .bloodot/gd-verify.log 2>&1 &
+gd=$!
 status=0
 wait "$runtime" || status=1
 wait "$demo" || status=1
 wait "$e2e" || status=1
+wait "$gd" || status=1
 echo "--- runtime tests (the errors are the ones under test)"
 cat .bloodot/runtime.log
 echo "--- demo tests"
 cat .bloodot/demo.log
 echo "--- command line tests"
 cat .bloodot/e2e.log
+echo "--- generated bindings tests"
+cat .bloodot/gd-verify.log
 # --quit-after exits 0, so a pass needs each suite's own last line.
 grep -q "RUNTIME TESTS PASSED" .bloodot/runtime.log || status=1
 grep -q "INTEGRATION TESTS PASSED" .bloodot/demo.log || status=1
 grep -q "END-TO-END TESTS PASSED" .bloodot/e2e.log || status=1
+grep -q "GD TESTS PASSED" .bloodot/gd-verify.log || status=1
 exit "$status"
