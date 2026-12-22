@@ -1,0 +1,181 @@
+/// `bloodot run`: build, let Godot import new assets, then start the game and watch its output.
+namespace bloodot_cli
+
+pub struct RunOptions {
+    /// Scene to start instead of the main one; empty for the main one.
+    pub scene: str
+    pub headless: bool
+    pub release: bool
+    /// Seconds before Godot is stopped; 0 for no limit.
+    pub timeout: u64
+    pub godot_args: Vec<str>
+}
+
+/// Most of Godot's output a report keeps. The end is where a failure shows.
+priv const KEEP: u64 = 1_048_576
+
+/// [[run_game]] for the project around the folder `start`.
+pub fn run_in(start: str, o: RunOptions, echo: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    run_game(open_project(start)?, o, echo, mut report)?
+}
+
+pub fn run_game(p: Project, o: RunOptions, echo: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    // Without Godot the build would be wasted time.
+    let version = godot_version(p.root)?
+    if !config.is_at_least(version, p.config.godot) {
+        fail failure(EXIT_TOOLCHAIN, "godot_old", "Godot ${version} is older than `toolchain.godot`, ${p.config.godot}", "install Godot ${p.config.godot} or later")
+    }
+    let scene = scene_path(o.scene)
+    if scene.starts_with("res://") && !is_there(p.at("godot/${scene[6u64..scene.len()]}")) {
+        fail failure(EXIT_USAGE, "no_scene", "the scene `${scene}` does not exist", "name a scene inside `godot/`, like `scenes/main.tscn`")
+    }
+    let _ = build(p, o.release, mut report)?
+    import_assets(p)?
+
+    let args: Vec<str> = ["--path", p.at("godot")]
+    if o.headless { args.push("--headless") }
+    if scene != "" { args.push("--scene"); args.push(scene) }
+    for a in o.godot_args { args.push(a.clone()) }
+    let end = watch(p, args, o.timeout, echo, mut report.output)?
+    let (exit, problems) = judge(end, report.output, o.timeout)
+    if exit != EXIT_OK { fail Failure { exit, diagnostics: problems } }
+    EXIT_OK
+}
+
+/// A `--scene` value as Godot wants it. A path may be relative to `godot/` or to the project.
+pub fn scene_path(scene: str) -> str {
+    if scene == "" || scene.starts_with("res://") || scene.starts_with("uid://") { return scene.clone() }
+    let inside = if scene.starts_with("godot/") { scene[6u64..scene.len()].clone() } else { scene.clone() }
+    "res://${inside}"
+}
+
+/// Runs Godot's importer when an asset changed since the last time. Running a game does not
+/// import, so on a fresh clone every texture would be missing.
+priv fn import_assets(p: Project) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let stamp_file = p.at(".bloodot/import.stamp")
+    let stamp = try { asset_stamp(p.at("godot"))? } catch { std.sys.IoError { .. } => fail cannot("read", "godot") }
+    // Deleting Godot's cache deletes the imported assets with it.
+    if is_there(p.at("godot/.godot/uid_cache.bin")) && (std.sys.Fs.read_text(stamp_file) ?? "") == stamp { return }
+    let o = capture("godot", ["--headless", "--path", p.at("godot"), "--import"], p.root, 600)?
+    if !succeeded(o) {
+        fail failure(EXIT_ENGINE, "import_failed", "Godot could not import the project's assets: ${both(o)}", "run `godot --headless --path godot --import` to see it alone")
+    }
+    try { std.sys.write_text(stamp_file, stamp)? } catch { std.sys.IoError { .. } => fail cannot("write", stamp_file) }
+}
+
+/// Changes when a file that Godot might import is added, removed or edited. Leaves out what
+/// bloodot generates and the sidecar files the importer writes itself.
+pub fn asset_stamp(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    walk(dir, "", mut paths)?
+    let out = std.bytes.Bytes.new()
+    for path in paths {
+        if path.starts_with("_gen/") || path.ends_with(".import") || path.ends_with(".uid") { continue }
+        let s = std.sys.Fs.stat("${dir}/${path}")?
+        out.push_str("${path} ${s.len} ${s.modified.ns}\n")
+    }
+    "blake3:${std.enc.hex_32(std.hash.blake3(out.view_of()))}"
+}
+
+/// How Godot's process ended.
+@derive(Copy, std.Eq, std.Show)
+pub enum End { Code { code: u8 }, Signal { number: u8 }, TimedOut }
+
+/// Starts Godot and passes its output on as it comes, both streams in order.
+priv fn watch(p: Project, args: [str], timeout: u64, echo: bool, mut output: str) -> End needs { std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let cmd = std.sys.command("godot")
+    cmd.args = [a.clone() for a in args]
+    cmd.cwd = p.root.clone()
+    cmd.timeout_ns = timeout * SECOND
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        // In the terminal's own group, so Ctrl-C reaches the game too.
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { kind, .. } => fail not_started("godot", kind) }
+    let all = std.bytes.Bytes.new()
+    let timed_out = false
+    while true {
+        let chunk = std.bytes.Bytes.new()
+        let got = try { child.read_stdout_some(mut chunk)? } catch {
+            std.sys.IoError { kind, .. } => {
+                timed_out = kind is .TimedOut
+                0u64
+            },
+        }
+        if got == 0u64 { break }
+        if echo { say(std.text.from_utf8_lossy(chunk.view_of())) }
+        all.push_bytes(chunk.view_of())
+    }
+    let from = if all.len() > KEEP { all.len() - KEEP } else { 0u64 }
+    output = std.text.from_utf8_lossy(all.view_of()[from..all.len()])
+    if timed_out {
+        std.sys.IoChild.abort(move child)
+        return .TimedOut
+    }
+    match try { std.sys.IoChild.wait(move child)? } catch { std.sys.IoError { kind, .. } => {
+        if kind is .TimedOut { return .TimedOut }
+        fail not_started("godot", kind)
+    } } {
+        .Code { code } => .Code { code },
+        .Signal { number } => .Signal { number },
+        .Unknown => .Code { code: 1u8 },
+    }
+}
+
+/// Decides how a run went. Godot leaves status 0 when the extension did not load and when Blood
+/// code trapped, so its output counts as much as its status.
+pub fn judge(end: End, output: str, timeout: u64) -> (u8, Vec<Diagnostic>) {
+    let found: Vec<Diagnostic> = []
+    let trapped = false
+    for line in output.lines() {
+        if after(line, "bloodot_trap: ") is .Some(message) {
+            trapped = true
+            found.push(trap_diagnostic(message))
+        } else if line.contains("Error loading extension: 'res://${godot.EXTENSION}'") {
+            found.push(diagnostic("extension_not_loaded", line.trim(), "read Godot's lines above it; `bloodot doctor` checks the versions"))
+        } else if after(line, "ERROR: Cannot get class '") is .Some(rest) {
+            let class = before(rest, "'") ?? rest
+            found.push(diagnostic("unknown_class", "a scene uses the class `${class}`, which neither Godot nor the game defines", "correct the node's type in the scene, or add the class to `game/`"))
+        }
+    }
+    match end {
+        .TimedOut => {
+            found.push(diagnostic("godot_timeout", "Godot was still running after ${timeout} s and was stopped", "raise `--timeout`, or end the game yourself with `-- --quit-after FRAMES`"))
+            (EXIT_ENGINE, found)
+        },
+        .Signal { number } => {
+            found.push(diagnostic("godot_crash", "Godot was ended by signal ${number}", ""))
+            (EXIT_ENGINE, found)
+        },
+        .Code { code } => {
+            // A shell in between reports a signal as 128 and its number.
+            if code > 128u8 {
+                found.push(diagnostic("godot_crash", "Godot was ended by signal ${code - 128u8}", ""))
+                return (EXIT_ENGINE, found)
+            }
+            if code != 0u8 { found.push(diagnostic("godot_failed", "Godot ended with status ${code}", "")) }
+            if trapped { return (EXIT_TRAP, found) }
+            (if found.len() == 0u64 { EXIT_OK } else { EXIT_FAILED }, found)
+        },
+    }
+}
+
+/// The glue prints `Blood trapped in CLASS.SLOT (..): trap: CODE in NAME at FILE:LINE: DETAIL`.
+priv fn trap_diagnostic(message: str) -> Diagnostic {
+    let d = diagnostic("blood_trap", message, "correct the code at that line; until then the node stays disabled")
+    if last_after(message, " at ") is .Some(tail) {
+        let parts = tail.split(":")
+        if parts.len() > 1u64 {
+            let line: Option<u64> = try { .Some(std.num.parse_u64(parts[1])?) } catch { _ => .None }
+            if line.is_some() {
+                d.path = .Some(parts[0].clone())
+                d.line = line
+            }
+        }
+    }
+    d
+}

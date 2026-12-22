@@ -1,0 +1,151 @@
+/// `new`, `sync`, `check` and `doctor` against an in-memory disk and scripted tools.
+namespace bloodot_cli
+
+/// `blood` and `godot` as a test wants them.
+priv struct Tools { godot: str, blood: str = "0.0.19", findings: str = "" }
+
+priv layer FakeTools(tools: Tools): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "blood" {
+            if cmd.args[0] == "--version" { return said(0u8, "blood ${tools.blood} (#1, store)") }
+            if cmd.args[1] == "map" {
+                return said(0u8, "{\"sigs\":[{\"name\":\"game.ball.Ball\"},{\"name\":\"game.ball.Class_for_Ball\"}]}")
+            }
+            if tools.findings == "" { return said(0u8, "{\"ok\":true,\"diagnostics\":[]}") }
+            return said(1u8, "{\"ok\":false,\"diagnostics\":[\"${tools.findings}\"]}")
+        }
+        if cmd.program == "godot" && tools.godot != "" { return said(0u8, tools.godot) }
+        if cmd.program == "clang" { return said(0u8, "clang 18") }
+        fail std.sys.io(std.sys.IoKind.NotFound, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/opt/bin/bloodot" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { () }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}
+
+priv fn said(code: u8, stdout: str) -> std.sys.Output {
+    std.sys.Output { status: std.sys.Exit.Code { code }, stdout: stdout.clone(), stderr: "" }
+}
+
+/// Installs a runtime library where the fake program's path leads.
+priv fn install() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/opt/bin")?
+    std.sys.write_text("/opt/bin/bloodot", "")?
+    std.sys.Fs.make_dir_all("/opt/bloodot/src")?
+    std.sys.write_text("/opt/bloodot/package.blood", "Package {}")?
+    std.sys.write_text("/opt/bloodot/src/glue.blood", "namespace bloodot.glue")?
+    std.sys.write_text("/opt/bloodot/src/x_tests.blood", "test")?
+}
+
+/// Runs a verb's result down to its exit code and the codes it reported.
+priv fn outcome(mut r: Report, move result: Result<u8, Failure>) -> str {
+    let exit = r.finish(move result)
+    let codes = [d.code.clone() for d in r.diagnostics]
+    "${exit} ${std.text.join(codes, ",")}"
+}
+
+test "new scaffolds, a second sync changes nothing, and check passes" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        let made = Report { verb: "new" }
+        assert outcome(mut made, try new_project("/w/pong", mut made)) == "0 "
+        assert made.changed.contains("glue/src/glue.blood") && made.changed.contains("bloodot.lock")
+        assert std.sys.Fs.read_text("/w/pong/bloodot.toml")?.contains("name = \"pong\"")
+        assert is_there("/w/pong/.bloodot/runtime/src/glue.blood")
+        assert !is_there("/w/pong/.bloodot/runtime/src/x_tests.blood")
+
+        let again = Report { verb: "sync" }
+        // From a folder inside the project, as a user would.
+        assert outcome(mut again, try sync_in("/w/pong/game/src", false, mut again)) == "0 "
+        assert again.changed.len() == 0
+        let checked = Report { verb: "check" }
+        assert outcome(mut checked, try check_in("/w/pong", mut checked)) == "0 "
+
+        let twice = Report { verb: "new" }
+        assert outcome(mut twice, try new_project("/w/pong", mut twice)) == "2 not_empty"
+    }
+}
+
+test "sync restores what a clean checkout lacks and follows the runtime library" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        for generated in ["glue", ".bloodot", "godot/_gen", "godot/.godot"] { std.sys.Fs.remove_tree("/w/pong/${generated}")? }
+        let clean = Report { verb: "sync" }
+        assert outcome(mut clean, try sync_in("/w/pong", false, mut clean)) == "0 "
+        assert is_there("/w/pong/glue/package.blood") && is_there("/w/pong/.bloodot/runtime/package.blood")
+
+        std.sys.write_text("/opt/bloodot/src/glue.blood", "namespace bloodot.glue // newer")?
+        let drifted = Report { verb: "sync" }
+        assert outcome(mut drifted, try sync_in("/w/pong", false, mut drifted)) == "3 version_drift"
+        assert drifted.changed.len() == 0
+        let upgraded = Report { verb: "sync" }
+        assert outcome(mut upgraded, try sync_in("/w/pong", true, mut upgraded)) == "0 "
+        assert upgraded.changed == [".bloodot/runtime", "bloodot.lock"]
+    }
+}
+
+test "without godot a project still syncs, and doctor says what is blocked" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "" }) } {
+        install()?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        assert !std.sys.Fs.read_text("/w/pong/bloodot.lock")?.contains("godot")
+        let d = Report { verb: "doctor" }
+        assert doctor(.Some(open_project("/w/pong")?), mut d) == EXIT_TOOLCHAIN
+        assert d.diagnostics.len() == 1 && d.diagnostics[0].code == "no_godot"
+        assert d.probes[1].status == "missing" && d.probes[1].blocks == "`run`"
+        assert !is_there("/w/pong/.bloodot/doctor.tmp")
+    }
+}
+
+test "an old godot is reported against the project's own minimum" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.7.stable.x" }) } {
+        install()?
+        let d = Report { verb: "doctor" }
+        assert doctor(.None, mut d) == EXIT_TOOLCHAIN
+        assert d.diagnostics[0].code == "godot_old"
+    }
+}
+
+test "check reports the compiler's findings beside bloodot's own" {
+    let finding = "[check] rejected type_mismatch: expected `i64` (in game/src/ball.blood:5:1)"
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x", findings: finding }) } {
+        install()?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        std.sys.write_text("/w/pong/sim/package.blood", "Package {\n    ffi: Ffi {}\n}\n")?
+        std.sys.Fs.remove("/w/pong/godot/scenes/main.tscn")?
+        let c = Report { verb: "check" }
+        assert outcome(mut c, try check_in("/w/pong", mut c)) == "1 no_main_scene,blood:type_mismatch,ffi_in_game"
+    }
+}
+
+test "a bad manifest and a missing project stop before anything is written" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        std.sys.Fs.make_dir_all("/w/bad")?
+        std.sys.write_text("/w/bad/bloodot.toml", "[project\n")?
+        let r = Report { verb: "sync" }
+        assert outcome(mut r, try sync_in("/w/bad", false, mut r)) == "2 bad_toml"
+        assert r.diagnostics[0].path == Option.Some("bloodot.toml") && r.changed.len() == 0
+        let none = Report { verb: "sync" }
+        assert outcome(mut none, try sync_in("/w", false, mut none)) == "2 no_project"
+    }
+}
+
+test "the asset stamp follows assets and ignores generated files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/g/_gen")?
+        std.sys.write_text("/g/a.png", "1")?
+        let first = asset_stamp("/g")?
+        std.sys.write_text("/g/a.png.import", "x")?
+        std.sys.write_text("/g/_gen/lib.so", "x")?
+        assert asset_stamp("/g")? == first
+        std.sys.write_text("/g/b.png", "2")?
+        assert asset_stamp("/g")? != first
+    }
+}

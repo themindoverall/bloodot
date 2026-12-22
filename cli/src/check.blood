@@ -1,0 +1,92 @@
+/// `bloodot check`: sync, the Blood compiler, and the rules only Bloodot knows.
+namespace bloodot_cli
+
+/// [[check]] for the project around the folder `start`.
+pub fn check_in(start: str, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    check(open_project(start)?, mut report)?
+}
+
+pub fn check(p: Project, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let _ = sync(p, false, mut report)?
+    let problems = lint(p)
+    for d in check_game(p.root, [])? { problems.push(d.clone()) }
+    if problems.len() > 0u64 { fail Failure { exit: EXIT_FAILED, diagnostics: problems } }
+    EXIT_OK
+}
+
+pub fn lint(p: Project) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let out: Vec<Diagnostic> = []
+    for package in ["sim", GAME] {
+        let file = "${package}/package.blood"
+        let text = std.sys.Fs.read_text(p.at(file)) ?? ""
+        for f in ffi_fields(text) {
+            let d = diagnostic(
+                "ffi_in_game", "package `${package}` sets `${f.0}`: only generated glue may reach C",
+                "remove `${f.0}` from the manifest; to use a C library, wrap it in a package of its own",
+            )
+            d.path = .Some(file.clone())
+            d.line = .Some(f.1)
+            d.col = .Some(1u64)
+            out.push(d)
+        }
+    }
+    let scene = "godot/${p.config.main_scene}"
+    if !is_there(p.at(scene)) {
+        let d = diagnostic("no_main_scene", "the main scene `${scene}` does not exist", "create it, or change `project.main_scene`")
+        d.path = .Some(config.MANIFEST)
+        out.push(d)
+    }
+    out
+}
+
+/// The manifest fields that would let a package reach C, with their lines. Looks at names
+/// followed by `:` outside comments and strings, since Blood has no public manifest reader.
+pub fn ffi_fields(manifest: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    let number: u64 = 0
+    for line in manifest.lines() {
+        number = number + 1u64
+        let code = code_of(line)
+        for field in ["ffi", "allow_ffi", "allow_callbacks"] {
+            if names_field(code, field) { out.push((field.clone(), number)) }
+        }
+    }
+    out
+}
+
+/// `line` without its comment and with each string emptied.
+priv fn code_of(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let quoted = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if quoted {
+            if b == 92u8 { i = i + 1u64 } else if b == 34u8 { quoted = false }
+        } else if b == 34u8 {
+            quoted = true
+        } else if b == 47u8 && i + 1u64 < line.len() && line.byte(i + 1u64) == 47u8 {
+            break
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn names_field(code: str, field: str) -> bool {
+    let from: u64 = 0
+    while true {
+        let at = try { code.find_from(field, from)? } catch { std.NotFound => return false }
+        let end = at + field.len()
+        let starts = at == 0u64 || !is_word(code.byte(at - 1u64))
+        if starts && code[end..code.len()].trim().starts_with(":") { return true }
+        from = end
+    }
+    false
+}
+
+priv fn is_word(b: u8) -> bool {
+    b == 95u8 || (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}

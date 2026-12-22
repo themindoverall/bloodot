@@ -1,0 +1,169 @@
+/// `bloodot.toml`, the one file that configures a project, and `bloodot.lock`.
+namespace bloodot_cli.config
+
+pub const MANIFEST: str = "bloodot.toml"
+pub const LOCK: str = "bloodot.lock"
+
+@derive(std.Eq, std.Show)
+pub struct Config {
+    pub name: str
+    /// The scene Godot starts with, relative to `godot/`.
+    pub main_scene: str
+    /// Oldest Godot the game loads in: `4.8`.
+    pub godot: str
+    pub width: i64
+    pub height: i64
+}
+
+@derive(std.Eq, std.Show)
+pub struct ConfigError { pub code: str, pub message: str, pub line: Option<u64>, pub col: Option<u64>, pub fix: str }
+
+priv fn problem(code: str, message: str, fix: str) -> ConfigError {
+    ConfigError { code: code.clone(), message: message.clone(), line: .None, col: .None, fix: fix.clone() }
+}
+
+/// The tables `bloodot.toml` may hold and the keys of each.
+priv fn known_keys(table: str) -> Vec<str> {
+    if table == "" { return ["project", "toolchain", "display"] }
+    if table == "project" { return ["name", "main_scene"] }
+    if table == "toolchain" { return ["godot"] }
+    if table == "display" { return ["width", "height"] }
+    []
+}
+
+pub fn parse(text: str) -> Config fails { ConfigError } {
+    let doc = read(text)?
+    refuse_unknown(doc, "")?
+    for table in known_keys("") {
+        if doc.get(table) is .Some(value) {
+            if !(value is .Table(_)) {
+                fail problem("bad_config", "`${table}` must be a table", "write `[${table}]` on its own line, then its keys")
+            }
+            refuse_unknown(value, table)?
+        }
+    }
+    let config = Config {
+        name: text_of(doc, "project", "name", "")?,
+        main_scene: text_of(doc, "project", "main_scene", "scenes/main.tscn")?,
+        godot: text_of(doc, "toolchain", "godot", "4.8")?,
+        width: int_of(doc, "display", "width", 1152)?,
+        height: int_of(doc, "display", "height", 648)?,
+    }
+    if config.name == "" {
+        fail problem("missing_key", "`project.name` is missing", "add `name = \"My game\"` under `[project]`")
+    }
+    if !is_plain(config.name) {
+        fail problem("bad_config", "`project.name` holds a quote, a backslash or a control character", "use letters, digits, spaces and dashes")
+    }
+    if !is_scene_path(config.main_scene) {
+        fail problem("bad_config", "`project.main_scene` is not a scene inside `godot/`", "write it relative to `godot/`, like `scenes/main.tscn`")
+    }
+    if version_parts(config.godot) is .None {
+        fail problem("bad_config", "`toolchain.godot` is not a version", "write `godot = \"4.8\"`")
+    }
+    if config.width < 1 || config.height < 1 {
+        fail problem("bad_config", "`display.width` and `display.height` must be 1 or more", "write `width = 1152` and `height = 648`")
+    }
+    config
+}
+
+priv fn read(text: str) -> toml.Value fails { ConfigError } {
+    try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail ConfigError {
+            code: "bad_toml", message: "not valid TOML: ${msg}", line: .Some(line), col: .Some(col), fix: "correct the syntax at that place",
+        },
+    }
+}
+
+priv fn refuse_unknown(value: toml.Value, table: str) fails { ConfigError } {
+    let known = known_keys(table)
+    if value is .Table(entries) {
+        for e in entries {
+            if known.contains(e.key) { continue }
+            let place = if table == "" { "at the top level" } else { "in `[${table}]`" }
+            fail problem(
+                "unknown_key", "`${e.key}` ${place} is not a key this bloodot knows",
+                "remove it, or use one of: ${std.text.join(known, ", ")}",
+            )
+        }
+    }
+}
+
+priv fn text_of(doc: toml.Value, table: str, key: str, fallback: str) -> str fails { ConfigError } {
+    let .Some(t) = doc.get(table) else { return fallback.clone() }
+    if t.get(key).is_none() { return fallback.clone() }
+    let .Some(v) = t.get_str(key) else {
+        fail problem("bad_config", "`${table}.${key}` must be a string", "put the value in double quotes")
+    }
+    v
+}
+
+priv fn int_of(doc: toml.Value, table: str, key: str, fallback: i64) -> i64 fails { ConfigError } {
+    let .Some(t) = doc.get(table) else { return fallback }
+    if t.get(key).is_none() { return fallback }
+    let .Some(v) = t.get_int(key) else {
+        fail problem("bad_config", "`${table}.${key}` must be a whole number", "write it without quotes or a decimal point")
+    }
+    v
+}
+
+/// Text that needs no escaping in TOML or in `project.godot`.
+pub fn is_plain(s: str) -> bool {
+    for c in s.chars() { if c < 32u32 || c == 34u32 || c == 92u32 || c == 127u32 { return false } }
+    true
+}
+
+pub fn is_scene_path(s: str) -> bool {
+    is_plain(s) && s.ends_with(".tscn") && !s.starts_with("/") && !s.contains(":") && !s.split("/").contains("..")
+}
+
+/// `4.8.stable.official` as `(4, 8)`; `None` when it does not start with two numbers.
+pub fn version_parts(version: str) -> Option<(u64, u64)> {
+    let parts = version.trim().split(".")
+    if parts.len() < 2u64 { return .None }
+    try { .Some((std.num.parse_u64(parts[0])?, std.num.parse_u64(parts[1])?)) } catch { _ => .None }
+}
+
+/// Whether `found` is the version `wanted` or a later one.
+pub fn is_at_least(found: str, wanted: str) -> bool {
+    let .Some(f) = version_parts(found) else { return false }
+    let .Some(w) = version_parts(wanted) else { return false }
+    f.0 > w.0 || (f.0 == w.0 && f.1 >= w.1)
+}
+
+// -------- bloodot.lock --------
+
+/// What the project was last built with. An empty `godot` means none was installed at the time.
+@derive(std.Eq, std.Show)
+pub struct Lock {
+    pub blood: str
+    pub godot: str
+    /// Hash of the `bloodot` runtime library copied into the project.
+    pub runtime: str
+}
+
+pub fn Lock.render(l: Lock) -> str {
+    let godot = if l.godot == "" { "" } else { "godot = \"${l.godot}\"\n" }
+    "# Written by `bloodot sync`. Commit it, and change it with `bloodot sync --upgrade`.\nblood = \"${l.blood}\"\n${godot}runtime = \"${l.runtime}\"\n"
+}
+
+pub fn parse_lock(text: str) -> Lock fails { ConfigError } {
+    let doc = read(text)?
+    Lock {
+        blood: doc.get_str("blood") ?? "",
+        godot: doc.get_str("godot") ?? "",
+        runtime: doc.get_str("runtime") ?? "",
+    }
+}
+
+/// What differs between the lock and this machine, one line each. An unknown version on either
+/// side is not a difference.
+pub fn Lock.drift(locked: Lock, here: Lock) -> Vec<str> {
+    let out: Vec<str> = []
+    if differs(locked.blood, here.blood) { out.push("blood is ${here.blood}, locked at ${locked.blood}") }
+    if differs(locked.godot, here.godot) { out.push("godot is ${here.godot}, locked at ${locked.godot}") }
+    if differs(locked.runtime, here.runtime) { out.push("this bloodot carries another version of the runtime library") }
+    out
+}
+
+priv fn differs(a: str, b: str) -> bool { a != "" && b != "" && a != b }

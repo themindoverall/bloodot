@@ -1,0 +1,140 @@
+/// What every verb answers with: one `Report`, printed as text or as a single JSON object.
+namespace bloodot_cli
+
+/// Exit codes shared by every verb (ADR-008).
+pub const EXIT_OK: u8 = 0u8
+/// The game is wrong: it does not compile, breaks a rule, or failed while running.
+pub const EXIT_FAILED: u8 = 1u8
+/// The command line, `bloodot.toml` or the project layout is wrong.
+pub const EXIT_USAGE: u8 = 2u8
+/// A tool is missing, broken or not the locked version.
+pub const EXIT_TOOLCHAIN: u8 = 3u8
+/// Godot crashed or ran out of time.
+pub const EXIT_ENGINE: u8 = 4u8
+/// Blood code trapped while the game ran.
+pub const EXIT_TRAP: u8 = 101u8
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Diagnostic {
+    pub code: str
+    pub message: str
+    pub path: Option<str> = .None
+    pub line: Option<u64> = .None
+    pub col: Option<u64> = .None
+    /// What to do about it.
+    pub fix: Option<str> = .None
+}
+
+/// One thing `doctor` looked at.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Probe {
+    pub name: str
+    /// `ok`, `missing`, `broken`, `old` or `skipped`.
+    pub status: str
+    pub detail: str
+    /// What does not work until it is fixed; empty when the probe is `ok`.
+    pub blocks: str
+}
+
+/// Every verb prints these fields, empty where they do not apply, so a reader needs one shape.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Report {
+    pub verb: str
+    pub ok: bool = true
+    /// Godot classes found in the game package.
+    pub classes: Vec<str> = []
+    /// Files written, or with `gen --check` the files that are out of date.
+    pub changed: Vec<str> = []
+    /// The library `build` made.
+    pub artifact: Option<str> = .None
+    pub probes: Vec<Probe> = []
+    /// Text a verb exists to print: a guide topic, help, or what Godot printed.
+    pub output: str = ""
+    pub diagnostics: Vec<Diagnostic> = []
+}
+
+/// Why a verb stopped.
+pub struct Failure { pub exit: u8, pub diagnostics: Vec<Diagnostic> }
+
+/// A failure with one diagnostic; an empty `fix` means there is none to give.
+pub fn failure(exit: u8, code: str, message: str, fix: str) -> Failure {
+    Failure { exit, diagnostics: [diagnostic(code, message, fix)] }
+}
+
+pub fn diagnostic(code: str, message: str, fix: str) -> Diagnostic {
+    Diagnostic {
+        code: code.clone(),
+        message: message.clone(),
+        fix: if fix == "" { .None } else { .Some(fix.clone()) },
+    }
+}
+
+pub fn cannot(action: str, path: str) -> Failure {
+    failure(EXIT_FAILED, "io_error", "cannot ${action} `${path}`", "check that the path exists and that you may write to it")
+}
+
+/// Sorts by place, then code, so the same problems always print in the same order.
+pub fn sort_diagnostics(mut ds: Vec<Diagnostic>) {
+    ds.sort_by { (a: Diagnostic, b: Diagnostic) -> Ordering => sort_key(a).cmp(sort_key(b)) }
+}
+
+priv fn sort_key(d: Diagnostic) -> str {
+    "${d.path ?? ""}\t${padded(d.line ?? 0u64)}\t${padded(d.col ?? 0u64)}\t${d.code}\t${d.message}"
+}
+
+priv fn padded(n: u64) -> str {
+    let digits = "${n}"
+    while digits.len() < 10u64 { digits = "0${digits}" }
+    digits
+}
+
+pub fn Diagnostic.text(d: Diagnostic) -> str {
+    let out = "error[${d.code}]: ${d.message}"
+    if d.path is .Some(path) {
+        out.push("\n  --> ${path}")
+        if d.line is .Some(line) { out.push(":${line}:${d.col ?? 1u64}") }
+    }
+    if d.fix is .Some(fix) { out.push("\n  fix: ${fix}") }
+    out
+}
+
+/// Records how a verb ended in its report and gives its exit code.
+pub fn Report.finish(mut r: Report, move result: Result<u8, Failure>) -> u8 {
+    match move result {
+        .Ok(exit) => {
+            r.ok = exit == EXIT_OK
+            exit
+        },
+        .Err(f) => {
+            let Failure { exit, diagnostics } = move f
+            for d in move diagnostics { r.diagnostics.push(move d) }
+            sort_diagnostics(mut r.diagnostics)
+            r.ok = false
+            exit
+        },
+    }
+}
+
+/// Prints the report. Text mode leaves out `output` when `echoed`: the user has seen it already.
+pub fn Report.print(r: Report, json: bool, echoed: bool, summary: str) needs { std.sys.Stdio } {
+    if json { return say("${std.json.encode(r)}\n") }
+    if r.output != "" && !echoed { say(r.output) }
+    for p in r.probes { say("${p.line()}\n") }
+    for f in r.changed { say("${if r.verb == "gen --check" { "stale" } else { "wrote" }} ${f}\n") }
+    for d in r.diagnostics { std.sys.Stdio.eprintln(d.text()) }
+    if r.ok && summary != "" { say("${summary}\n") }
+}
+
+pub fn Probe.line(p: Probe) -> str {
+    let name = p.name.clone()
+    while name.len() < 9u64 { name.push(" ") }
+    let status = p.status.clone()
+    while status.len() < 8u64 { status.push(" ") }
+    let out = "${name} ${status} ${p.detail}"
+    if p.blocks != "" { out.push("\n          blocks: ${p.blocks}") }
+    out
+}
+
+pub fn say(text: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => () }
+}
