@@ -37,6 +37,7 @@ ADR-009 and ADR-011 say what the two verbs must guarantee. Building them settled
 19. **`dev` has no `--json`.** It never ends by itself, so one JSON object at the end helps nobody. It needs the `--jsonl` of ADR-008, which does not exist yet.
 
 ## Consequences
+- On the scaffold, `dev` takes 0.4 s after an edited scene and 2.7 s after edited code, above the 1 to 2 s of ADR-011. Nearly all of the 2.7 s is `blood map` (0.7 s) and `blood build` (1.5 s).
 - A project made before this needs the new folders in `workspace.blood`. `sync` stops with `missing_member` and names them.
 - The first `bloodot test` or `dev` of a project compiles the bridge and Blood checks more code, which takes some seconds.
 - State that Godot holds is not carried over: positions, GDScript variables, nodes added while playing. If a node in the snapshot is missing from the new game, nothing is restored and `dev` says so.
