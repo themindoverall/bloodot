@@ -129,8 +129,16 @@ pub fn runtime_hash(files: [RuntimeFile]) -> str {
 pub fn put_runtime(root: str, files: [RuntimeFile], mut changed: Vec<str>) needs { std.sys.Fs } fails { Failure } {
     let dir = "${root}/${RUNTIME_DIR}"
     let touched = false
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
+    // Through a link, the clean-up below would delete files of whatever it points at.
+    let real = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => fail cannot("read", dir) }
+    if real != dir {
+        fail failure(
+            EXIT_USAGE, "runtime_is_link", "`${RUNTIME_DIR}` leads to `${real}`, outside the place bloodot manages",
+            "remove the link; to use another runtime library, set `BLOODOT_HOME` to its checkout",
+        )
+    }
     try {
-        std.sys.Fs.make_dir_all(dir)?
         let present: Vec<str> = []
         walk(dir, "", mut present)?
         for p in present {

@@ -121,9 +121,17 @@ user_edits_survive() {
     expect 0 'r["artifact"].startswith("godot/_gen/bin/")' build --release
 }
 
+linked_runtime() {
+    fresh linked_runtime
+    mv .bloodot/runtime "$work/linked" && ln -s "$work/linked" .bloodot/runtime
+    touch "$work/linked/mine.txt"
+    expect 2 'codes == ["runtime_is_link"]' sync
+    [[ -e "$work/linked/mine.txt" ]] || die "sync deleted a file through a link"
+}
+
 scaffolds_and_runs
 echo "ok: scaffolds_and_runs"
-cases=(clean_clone compile_error missing_godot bad_toml trap_and_timeout user_edits_survive)
+cases=(clean_clone compile_error missing_godot bad_toml trap_and_timeout user_edits_survive linked_runtime)
 pids=()
 for c in "${cases[@]}"; do (set -e; "$c") > "$work/$c.log" 2>&1 & pids+=($!); done
 status=0
