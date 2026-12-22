@@ -1,0 +1,10 @@
+Package {
+    name: "gd_glue"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodot", allow_ffi: true }
+        Dep { name: "gd", allow_ffi: true }
+        Dep { name: "gd_game", allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["bloodot_*"] }
+}

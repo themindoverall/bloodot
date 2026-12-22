@@ -1,0 +1,12 @@
+service_wiring|provide the raw service in a test|test "raw" { provide { bloodot.Ptrcall } { let r: [u64; 8] = [0u64; 8]; let _ = bloodot.Ptrcall.call(1u32, "f", 0u64, 0u64, [], mut r) } }
+service_wiring|provide the raw service|pub fn a() { provide { bloodot.Ptrcall } { let r: [u64; 8] = [0u64; 8]; let _ = bloodot.Ptrcall.call(1u32, "f", 0u64, 0u64, [], mut r) } }
+service_wiring|provide the live engine layer|pub fn a(n: gd.Node2D) { provide { bloodot.Ptrcall, gd.LiveGodot } { n.set_rotation(1.0) } }
+service_wiring|declare its own binding to the C symbol|pub extern service Mine { fn id(p: u64) -> u64 = "bloodot_ptrcall_object_id" } pub fn a() -> u64 { provide { Mine } { Mine.id(1u64) } }
+service_wiring|turn a pointer into a handle|pub fn a() -> gd.Node2D { gd.handle(bloodot.ObjectPtr { raw: 4096u64 }) }
+privacy_violation|build a handle|pub fn a(n: gd.Node2D) -> gd.Sprite2D { gd.Sprite2D { o: n.o } }
+privacy_violation|build an object identity|pub fn a() -> gd.Obj { gd.Obj { id: 1u64, ptr: 4096u64 } }
+privacy_violation|build a call|pub fn a(n: gd.Node2D) needs { gd.Godot } { let _ = gd.Godot.call(gd.Call { id: 3u32, spec: "f", obj: n.o, args: [], texts: [] }) }
+privacy_violation|forge a checked class|pub fn a(n: gd.Node2D) -> gd.Sprite2D { gd.Class.from_checked(gd.Checked { class: 16u32, obj: n.o }) }
+unbound_name|use the package's private helpers|pub fn a(n: gd.Node2D) needs { gd.Godot } { gd.call_void(3u32, "f", n.o, [], []) }
+type_mismatch|pass a handle of the wrong class|pub fn a(n: gd.Node2D) needs { gd.Godot } { n.as_node().add_child(n, false, .Disabled) }
+linear_not_consumed|leak a new node|pub fn a() needs { gd.Godot } { let n = gd.Node2D.new() }
