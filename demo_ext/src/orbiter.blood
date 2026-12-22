@@ -45,11 +45,11 @@ priv fn Orbiter.start_pos(s: Orbiter) -> bloodot.Vector2 {
     bloodot.Vector2.new(s.center.x + s.orbit_radius, s.center.y)
 }
 
-pub fn Orbiter.ready(mut s: Orbiter, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+pub fn Orbiter.ready(mut s: Orbiter, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
     let node = me.node()
     node.set_position(s.start_pos())
-    if !bloodot.Scene.is_editor_hint() {
-        bloodot.Scene.print("[BloodOrbiter] _ready on '${node.name()}'")
+    if !gd.Engine.singleton().is_editor_hint() {
+        bloodot.Scene.print("[BloodOrbiter] _ready on '${node.as_node().get_name()}'")
     }
 }
 
@@ -83,11 +83,11 @@ pub fn Orbiter.process(mut s: Orbiter, delta: f64) -> Frame {
     }
 }
 
-pub fn Orbiter.present(me: bloodot.Me<bloodot.Node2D, Signals>, frame: Frame) needs { bloodot.Scene } {
+pub fn Orbiter.present(me: bloodot.Me<gd.Node2D, Signals>, frame: Frame) needs { bloodot.Scene, gd.Godot } {
     let node = me.node()
     node.set_position(frame.pos)
     node.set_rotation(frame.rotation)
-    node.set_modulate(frame.color)
+    node.as_canvas_item().set_modulate(frame.color)
     if frame.lap is .Some(lap) {
         me.emit(.LapCompleted { lap_count: lap.count, total_distance: lap.distance })
     }
@@ -103,7 +103,7 @@ pub fn Orbiter.reset(mut s: Orbiter) {
 }
 
 @derive(bloodot.Method)
-pub fn Orbiter.reset_orbit(mut s: Orbiter, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+pub fn Orbiter.reset_orbit(mut s: Orbiter, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
     s.reset()
     me.node().set_position(s.start_pos())
     me.node().set_rotation(0.0)

@@ -1,6 +1,7 @@
 Package {
     name: "bloodot"
     version: "0.1.0"
+    src: "src"
     ffi: Ffi {
         symbols: ["bloodot_*"]
         common: Link {

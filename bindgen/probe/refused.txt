@@ -10,3 +10,5 @@ privacy_violation|forge a checked class|pub fn a(n: gd.Node2D) -> gd.Sprite2D { 
 unbound_name|use the package's private helpers|pub fn a(n: gd.Node2D) needs { gd.Godot } { gd.call_void(3u32, "f", n.o, [], []) }
 type_mismatch|pass a handle of the wrong class|pub fn a(n: gd.Node2D) needs { gd.Godot } { n.as_node().add_child(n, false, .Disabled) }
 linear_not_consumed|leak a new node|pub fn a() needs { gd.Godot } { let n = gd.Node2D.new() }
+service_wiring|make a callback node from a pointer|pub fn a(n: gd.Node2D) -> bloodot.Me<gd.Node2D, bloodot.NoSignals> { bloodot.Me.of(bloodot.ObjectPtr { raw: 4096u64 }, n) }
+privacy_violation|name the sender of a signal|pub fn a() needs { bloodot.Scene } { bloodot.Scene.emit(bloodot.Sender { obj: 4096u64 }, bloodot.Emission { name: "x", args: [] }) }

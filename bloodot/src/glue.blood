@@ -142,6 +142,14 @@ pub fn prop<T: bloodot.Class>(mut s: T, slot: u32, args: [bloodot.Variant]) -> b
 
 // -------- registration --------
 
+/// Stops registration when a class says one base to Godot and takes another in its `bloodot.Me`:
+/// its handle would then call methods the object does not have.
+pub fn require_base(class: bloodot.ClassSpec, handle: str) needs { bloodot.Raw } {
+    if class.base != handle {
+        refuse("${class.name} has `base: \"${class.base}\"`, but its functions take `bloodot.Me<gd.${handle}, ..>`")
+    }
+}
+
 /// Registers class `id` with Godot: its lifecycle hooks, methods, properties and signals. Traps
 /// if Godot refuses one, so a half-registered class is never silent.
 pub fn register(

@@ -38,17 +38,19 @@ bloodot run            # sync, build, import assets, start Godot
 
 Every verb takes `--json` and then prints one JSON object. Exit codes: `0` success, `1` the game is wrong, `2` the command line or `bloodot.toml` is wrong, `3` a tool is missing or not the locked version, `4` Godot crashed or timed out, `101` Blood code trapped. See `bloodot guide json`.
 
-**After a fresh clone, run `bloodot sync` before any `blood` command.** The glue and the runtime library are not in version control, and Blood does not load a workspace with a missing member.
+**After a fresh clone, run `bloodot sync` before any `blood` command.** The glue, the Godot bindings and the runtime library are not in version control, and Blood does not load a workspace with a missing member.
 
 **The runtime library is copied into each project**, at `.bloodot/runtime`. Blood accepts only workspace members inside the project, so a path to this repository is refused. A Git dependency loads, but only if the game package sets `allow_ffi`, which would let game code reach C. `bloodot` finds the library to copy next to its own program or in a folder above it, or at `$BLOODOT_HOME`. `bloodot.lock` holds its hash.
 
 ## Work on Bloodot
 
 ```bash
-./build.sh             # generate glue, check, unit test, build, test in Godot
+./build.sh             # generate bindings and glue, check, unit test, build, test in Godot
 ./build.sh --release
 godot --path demo      # run the demo
 ```
+
+**On a fresh clone, run `./build.sh` before any `blood` command.** It writes the Godot bindings, without which Blood cannot load this workspace.
 
 **Demo controls:** left click moves the spring's target, right click pushes it, Space speeds up the orbiter, B reverses it, R resets both.
 
@@ -71,7 +73,7 @@ pub struct Door {
 }
 
 @derive(bloodot.Method)
-pub fn Door.open(mut s: Door, me: bloodot.Me<bloodot.Node2D, Signals>, by: str) needs { bloodot.Scene } {
+pub fn Door.open(mut s: Door, me: bloodot.Me<gd.Node2D, Signals>, by: str) needs { bloodot.Scene, gd.Godot } {
     s.visitors.push(by.clone())
     me.emit(.Opened { by: by.clone() })
 }
@@ -83,6 +85,23 @@ pub fn Door.open(mut s: Door, me: bloodot.Me<bloodot.Node2D, Signals>, by: str) 
 - **Properties backed by code** mark the state parameter: `fn Door.get_hp(@bloodot.Method(get: "hp") s: Door) -> i64`.
 
 The game package depends on `bloodot` without `allow_ffi`. After you add or rename a class, hook, method or signal, `bloodot run` updates the glue. The demo in this repository does not have the project layout yet, so there use `bloodot gen <game> -o <glue folder>`, then build the glue package with `--emit cdylib`.
+
+## Calling Godot
+
+`me.node()` is the class's own node. The generated `gd` package holds typed calls for Godot's API, about 90% of its methods:
+
+```blood
+let node = me.node()
+node.set_rotation(0.5)
+node.as_node().set_name("door")                      // a method of an ancestor
+let editing = gd.Engine.singleton().is_editor_hint()
+```
+
+- **Handles** such as `gd.Node2D` do not keep the object alive. Using one whose object is gone traps.
+- **`gd.Sprite2D.new()`** returns a node you must add to a parent (`.add_to(..)`) or free. The compiler refuses to forget it.
+- **To find a method,** search the source: `grep -rn 'fn Timer\.' .bloodot/gd/src`.
+
+`sync` writes `gd` for the Godot on your machine. In this repository `bindgen/generate.sh` does, and `build.sh` runs it.
 
 ## When Blood code traps
 

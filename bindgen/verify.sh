@@ -5,14 +5,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 ws="$root/.bloodot/gd_workspace"
-mkdir -p .bloodot/api
 
 echo "[1/4] Generating gd..."
-if [[ ! -s .bloodot/api/extension_api.json ]]; then
-    (cd .bloodot/api && timeout 120 godot --headless --quit-after 100 --dump-extension-api-with-docs > dump.log 2>&1)
-fi
-blood build bloodot_bindgen.main -o .bloodot/bindgen
-.bloodot/bindgen .bloodot/api/extension_api.json -o .bloodot/gd
+bindgen/generate.sh
 
 echo "[2/4] Checking it with a game..."
 bindgen/workspace.sh "$ws"

@@ -5,6 +5,7 @@ pub fn new_project(path: str, mut report: Report) -> u8 needs { std.sys.Env, std
     // Ask first for what `sync` needs, so a machine that cannot finish leaves no half project.
     let _ = runtime_home()?
     let _ = blood_version("")?
+    let _ = godot_version("")?
     refuse_occupied(path)?
     try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { .. } => fail cannot("write", path) }
     let root = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => fail cannot("read", path) }

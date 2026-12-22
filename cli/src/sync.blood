@@ -14,7 +14,7 @@ pub fn sync(p: Project, upgrade: bool, mut report: Report) -> u8 needs { std.sys
     let runtime = runtime_files(runtime_home()?)?
     let here = config.Lock {
         blood: blood_version(p.root)?,
-        // Only `run` needs Godot, so a machine without it can still check and build.
+        // Once the bindings exist only `run` needs Godot, so a machine without it can check and build.
         godot: try { godot_version(p.root)? } catch { _ => "" },
         runtime: runtime_hash(runtime),
     }
@@ -31,6 +31,7 @@ pub fn sync(p: Project, upgrade: bool, mut report: Report) -> u8 needs { std.sys
     let list = std.sys.Fs.read_text(p.at(list_file)) ?? ""
     put(p.root, list_file, godot.with_extension_listed(list), mut report.changed)?
 
+    sync_bindings(p, here, mut report)?
     sync_glue(p, mut report)?
     put(p.root, config.LOCK, lock.render(), mut report.changed)?
     EXIT_OK

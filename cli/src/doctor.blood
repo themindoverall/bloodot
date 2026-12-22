@@ -9,7 +9,7 @@ pub fn doctor(project: Option<Project>, mut report: Report) -> u8 needs { std.sy
     let blood: Result<str, Failure> = try blood_version(cwd)
     tool(mut report, "blood", move blood, "", "everything")
     let godot: Result<str, Failure> = try godot_version(cwd)
-    tool(mut report, "godot", move godot, minimum, "`run`")
+    tool(mut report, "godot", move godot, minimum, "`new` and `run`, and the first `sync`, `check` or `build` of a project")
     let clang: Result<str, Failure> = try first_line("clang", ["--version"], cwd)
     tool(mut report, "clang", move clang, "", "`build` and `run`: Blood links with it")
     let runtime: Result<str, Failure> = try runtime_home()

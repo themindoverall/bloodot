@@ -19,7 +19,7 @@ pub fn generate(
         },
     }
     if !check { ensure_loadable(dir, package)? }
-    let names = definition_names(root, game)?
+    let names = definitions(root, game)?
     let classes = try { gen.discover(game, names)? } catch {
         e => fail failure(EXIT_FAILED, e.code(), e.message(), ""),
     }
@@ -57,8 +57,8 @@ priv fn ensure_loadable(dir: str, package: str) needs { std.sys.Fs } fails { Fai
     } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
 }
 
-/// Every definition name in `package`, from `blood --json map`.
-priv fn definition_names(root: str, package: str) -> Vec<str> needs { std.sys.Process } fails { Failure } {
+/// Every definition in `package`, from `blood --json map`.
+priv fn definitions(root: str, package: str) -> Vec<gen.Named> needs { std.sys.Process } fails { Failure } {
     let o = capture("blood", ["--json", "map", "${package}.*", "--sig", "--all"], root, BLOOD_SECONDS)?
     if !succeeded(o) { fail Failure { exit: EXIT_FAILED, diagnostics: blood_problems(o, root) } }
     try { names_of(o.stdout)? } catch {
@@ -68,12 +68,9 @@ priv fn definition_names(root: str, package: str) -> Vec<str> needs { std.sys.Pr
 
 /// The part of `blood --json map --sig` this reads.
 @derive(std.Json)
-priv struct MapDoc { sigs: Vec<MapSig> }
+priv struct MapDoc { sigs: Vec<gen.Named> }
 
-@derive(std.Json)
-priv struct MapSig { name: str }
-
-pub fn names_of(json: str) -> Vec<str> fails { std.json.Bad } {
-    let doc: MapDoc = std.json.decode(json)?
-    [s.name.clone() for s in doc.sigs]
+pub fn names_of(json: str) -> Vec<gen.Named> fails { std.json.Bad } {
+    let MapDoc { sigs } = std.json.decode<MapDoc>(json)?
+    sigs
 }

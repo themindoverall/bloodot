@@ -4,7 +4,10 @@ namespace bloodot_cli
 /// `blood` and `godot` as a test wants them.
 priv struct Tools { godot: str, blood: str = "0.0.19", findings: str = "" }
 
-priv layer FakeTools(tools: Tools): std.sys.Process {
+/// The smallest API description the bindings generator reads.
+priv const API: str = "{\"header\":{\"version_full_name\":\"T\",\"precision\":\"single\"},\"global_enums\":[],\"utility_functions\":[],\"builtin_classes\":[],\"singletons\":[],\"classes\":[{\"name\":\"Object\",\"is_refcounted\":false,\"is_instantiable\":true}]}"
+
+priv layer FakeTools(tools: Tools): std.sys.Process needs { std.sys.Fs } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         if cmd.program == "blood" {
             if cmd.args[0] == "--version" { return said(0u8, "blood ${tools.blood} (#1, store)") }
@@ -13,6 +16,9 @@ priv layer FakeTools(tools: Tools): std.sys.Process {
             }
             if tools.findings == "" { return said(0u8, "{\"ok\":true,\"diagnostics\":[]}") }
             return said(1u8, "{\"ok\":false,\"diagnostics\":[\"${tools.findings}\"]}")
+        }
+        if cmd.program == "godot" && tools.godot != "" && cmd.args.contains("--dump-extension-api-with-docs") {
+            std.sys.write_text("${cmd.cwd}/extension_api.json", API)?
         }
         if cmd.program == "godot" && tools.godot != "" { return said(0u8, tools.godot) }
         if cmd.program == "clang" { return said(0u8, "clang 18") }
@@ -37,6 +43,8 @@ priv fn install() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("/opt/bloodot/package.blood", "Package {}")?
     std.sys.write_text("/opt/bloodot/src/glue.blood", "namespace bloodot.glue")?
     std.sys.write_text("/opt/bloodot/src/x_tests.blood", "test")?
+    std.sys.Fs.make_dir_all("/opt/bloodot/gd")?
+    for name in ["engine", "math"] { std.sys.write_text("/opt/bloodot/gd/${name}.blood", "namespace gd")? }
 }
 
 /// Runs a verb's result down to its exit code and the codes it reported.
@@ -55,6 +63,8 @@ test "new scaffolds, a second sync changes nothing, and check passes" {
         assert std.sys.Fs.read_text("/w/pong/bloodot.toml")?.contains("name = \"pong\"")
         assert is_there("/w/pong/.bloodot/runtime/src/glue.blood")
         assert !is_there("/w/pong/.bloodot/runtime/src/x_tests.blood")
+        assert is_there("/w/pong/.bloodot/gd/src/classes/object.blood") && is_there("/w/pong/.bloodot/gd/src/engine.blood")
+        assert !is_there("/w/pong/.bloodot/api/extension_api.json")
 
         let again = Report { verb: "sync" }
         // From a folder inside the project, as a user would.
@@ -88,17 +98,49 @@ test "sync restores what a clean checkout lacks and follows the runtime library"
     }
 }
 
-test "without godot a project still syncs, and doctor says what is blocked" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "" }) } {
+test "without godot an existing project still syncs, and doctor says what is blocked" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
         install()?
-        let r = Report { verb: "new" }
-        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
-        assert !std.sys.Fs.read_text("/w/pong/bloodot.lock")?.contains("godot")
-        let d = Report { verb: "doctor" }
-        assert doctor(.Some(open_project("/w/pong")?), mut d) == EXIT_TOOLCHAIN
-        assert d.diagnostics.len() == 1 && d.diagnostics[0].code == "no_godot"
-        assert d.probes[1].status == "missing" && d.probes[1].blocks == "`run`"
-        assert !is_there("/w/pong/.bloodot/doctor.tmp")
+        provide { FakeTools(Tools { godot: "4.8.stable.x" }) } {
+            let r = Report { verb: "new" }
+            assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        }
+        provide { FakeTools(Tools { godot: "" }) } {
+            let fresh = Report { verb: "new" }
+            assert outcome(mut fresh, try new_project("/w/other", mut fresh)) == "3 no_godot" && !is_there("/w/other")
+
+            let again = Report { verb: "sync" }
+            assert outcome(mut again, try sync_in("/w/pong", false, mut again)) == "0 "
+            assert again.changed.len() == 0 && std.sys.Fs.read_text("/w/pong/bloodot.lock")?.contains("godot = \"4.8")
+            std.sys.Fs.remove_tree("/w/pong/.bloodot/gd")?
+            let bare = Report { verb: "sync" }
+            assert outcome(mut bare, try sync_in("/w/pong", false, mut bare)) == "3 no_godot"
+
+            let d = Report { verb: "doctor" }
+            assert doctor(.Some(open_project("/w/pong")?), mut d) == EXIT_TOOLCHAIN
+            assert d.diagnostics.len() == 1 && d.diagnostics[0].code == "no_godot"
+            assert d.probes[1].status == "missing" && d.probes[1].blocks.contains("`run`")
+            assert !is_there("/w/pong/.bloodot/doctor.tmp")
+        }
+    }
+}
+
+test "another godot or runtime library makes new bindings, and stale files go" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        install()?
+        provide { FakeTools(Tools { godot: "4.8.stable.x" }) } {
+            let r = Report { verb: "new" }
+            assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        }
+        std.sys.write_text("/w/pong/.bloodot/gd/src/classes/gone.blood", "namespace gd")?
+        std.sys.write_text("/opt/bloodot/gd/engine.blood", "namespace gd // newer")?
+        provide { FakeTools(Tools { godot: "4.9.stable.x" }) } {
+            let r = Report { verb: "sync" }
+            assert outcome(mut r, try sync_in("/w/pong", true, mut r)) == "0 "
+            assert r.changed == [".bloodot/runtime", ".bloodot/gd", "bloodot.lock"]
+            assert !is_there("/w/pong/.bloodot/gd/src/classes/gone.blood")
+            assert std.sys.Fs.read_text("/w/pong/.bloodot/gd/src/engine.blood")?.contains("newer")
+        }
     }
 }
 

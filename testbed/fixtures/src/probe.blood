@@ -18,14 +18,14 @@ pub struct Probe {
 /// Emits twice, counting both first, so a listener that reads `count` sees whether the state was
 /// committed before the signals went out.
 @derive(bloodot.Method)
-pub fn Probe.ping_twice(mut s: Probe, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+pub fn Probe.ping_twice(mut s: Probe, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
     me.emit(.Pinged { count: 1, label: s.label.clone() })
     me.emit(.Pinged { count: 2, label: s.label.clone() })
     s.count = s.count + 2
 }
 
 @derive(bloodot.Method)
-pub fn Probe.emit_then_trap(mut s: Probe, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+pub fn Probe.emit_then_trap(mut s: Probe, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
     me.emit(.Pinged { count: 99, label: "must not arrive" })
     s.count = s.log.len().to_i64()
     let _ = s.log[7].len()

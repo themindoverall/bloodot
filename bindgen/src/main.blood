@@ -6,11 +6,11 @@ pub struct Args {
     /// `extension_api.json`, from `godot --headless --dump-extension-api-with-docs`.
     @cli.Command(positional: true)
     api: str
-    /// The package folder to write. Its `src` folder is replaced.
+    /// The package folder to write.
     @cli.Command(short: "o")
     out: str
     /// The hand-written half of the package.
-    runtime: str = "bindgen/runtime"
+    runtime: str = "bloodot/gd"
     /// Leave the documentation out.
     no_docs: bool
 }
@@ -22,11 +22,11 @@ pub fn main() -> u8 {
 }
 
 priv fn run(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    try { generate(args)? } catch {
-        std.sys.IoError { .. } => refuse("cannot read `${args.api}` or `${args.runtime}`, or write `${args.out}`"),
-        std.json.Bad { at, .. } => refuse("`${args.api}` is not an API description this version reads (byte ${at})"),
-        std.Malformed { .. } => refuse("an input file is not UTF-8"),
-    }
+    try {
+        let made = generate(args.api, args.runtime, args.out, !args.no_docs)?
+        say(summary(made))
+        0u8
+    } catch { e => refuse(e.message()) }
 }
 
 priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
@@ -34,34 +34,63 @@ priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
     1u8
 }
 
-priv fn generate(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let api: bloodot_bindgen.api.Api = std.json.decode_bytes(std.sys.Fs.read(args.api)?)?
-    let (files, coverage) = render.render(api, !args.no_docs)
+pub enum GenerateError {
+    Io { api: str, runtime: str, out: str }
+    BadApi { api: str, at: u64 }
+}
 
-    let src = "${args.out}/src"
-    if std.sys.Fs.exists(src)? { std.sys.Fs.remove_tree(src)? }
-    std.sys.Fs.make_dir_all("${src}/classes")?
-    write("${args.out}/package.blood", render.manifest())?
+pub fn GenerateError.message(e: GenerateError) -> str {
+    match e {
+        .Io { api, runtime, out } => "cannot read `${api}` or `${runtime}`, or write `${out}`",
+        .BadApi { api, at } => "`${api}` is not an API description this version reads (byte ${at})",
+    }
+}
+
+pub struct Generated { pub coverage: render.Coverage, pub files: u64, pub bytes: u64, pub written: u64 }
+
+/// Makes the folder `out` the `gd` package for the API description `api`. Files that already hold
+/// the right text stay untouched, and files the package no longer has are removed.
+pub fn generate(api: str, runtime: str, out: str, docs: bool) -> Generated needs { std.sys.Fs } fails { GenerateError } {
+    try { write_package(api, runtime, out, docs)? } catch {
+        std.sys.IoError { .. } => fail GenerateError.Io { api: api.clone(), runtime: runtime.clone(), out: out.clone() },
+        std.json.Bad { at, .. } => fail GenerateError.BadApi { api: api.clone(), at },
+        std.Malformed { .. } => fail GenerateError.Io { api: api.clone(), runtime: runtime.clone(), out: out.clone() },
+    }
+}
+
+priv fn write_package(api: str, runtime: str, out: str, docs: bool) -> Generated needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let parsed: bloodot_bindgen.api.Api = std.json.decode_bytes(std.sys.Fs.read(api)?)?
+    let (files, coverage) = render.render(parsed, docs)
+    files.push(render.File { path: "package.blood", text: render.manifest() })
+    files.push(render.File { path: "coverage.json", text: std.json.encode(coverage) })
     for name in ["engine", "math"] {
-        write("${src}/${name}.blood", std.sys.Fs.read_text("${args.runtime}/${name}.blood")?)?
+        files.push(render.File { path: "src/${name}.blood", text: std.sys.Fs.read_text("${runtime}/${name}.blood")? })
     }
+
+    std.sys.Fs.make_dir_all("${out}/src/classes")?
+    let wanted: Set<str> = Set.new()
     let bytes = 0u64
+    let written = 0u64
     for f in files {
-        write("${args.out}/${f.path}", f.text)?
+        let _ = wanted.insert(f.path.clone())
         bytes = bytes + f.text.len()
+        let path = "${out}/${f.path}"
+        if (std.sys.Fs.read_text(path) ?? "") == f.text { continue }
+        // Unlike `Fs.write`, does not flush each of a thousand files to disk.
+        std.sys.Fs.write_atomic(path, f.text)?
+        written = written + 1u64
     }
-    write("${args.out}/coverage.json", std.json.encode(coverage))?
-    say(summary(coverage, files.len(), bytes))
-    0u8
+    for dir in ["src", "src/classes"] {
+        for e in std.sys.Fs.list("${out}/${dir}")? {
+            if e.name.ends_with(".blood") && !wanted.contains("${dir}/${e.name}") { std.sys.Fs.remove("${out}/${dir}/${e.name}")? }
+        }
+    }
+    Generated { coverage, files: files.len(), bytes, written }
 }
 
-/// Unlike `Fs.write`, does not flush each of a thousand files to disk.
-priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic(path, text)?
-}
-
-priv fn summary(c: render.Coverage, files: u64, bytes: u64) -> str {
-    let text = "${c.godot}: ${files} files, ${bytes / 1024u64} KiB\n"
+priv fn summary(made: Generated) -> str {
+    let c = made.coverage
+    let text = "${c.godot}: ${made.files} files, ${made.bytes / 1024u64} KiB, ${made.written} rewritten\n"
     text.push("classes: ${c.classes}\n")
     text.push("methods: ${c.generated} of ${c.methods} generated, ${c.missing_total} missing, ${c.managed_by_ref} replaced by gd.Ref\n")
     text.push("enums: ${c.enums}, constants: ${c.constants}, singletons: ${c.singletons}\n")

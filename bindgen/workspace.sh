@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Assembles a scratch workspace around the generated package: bindgen/workspace.sh DIR [GD_DIR]
-# The generated package is not a member of the repository's workspace, because Blood refuses to
-# load a workspace with a missing member and `.bloodot/` is not committed.
+# It keeps the probe game, and what the checks do to it, out of the repository's own workspace.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dir="$1"

@@ -88,7 +88,7 @@ pub fn runtime_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
 }
 
 priv fn is_runtime(dir: str) -> bool needs { std.sys.Fs } {
-    is_there("${dir}/package.blood") && is_there("${dir}/src/glue.blood")
+    is_there("${dir}/package.blood") && is_there("${dir}/src/glue.blood") && is_there("${dir}/gd/engine.blood")
 }
 
 /// Every file of the runtime library but its tests, sorted by path.

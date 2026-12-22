@@ -34,7 +34,7 @@ pub trait Signals {
     fn emission(s: Self) -> Emission
 }
 
-/// A class that declares no signals: `Me<Node2D, NoSignals>`.
+/// A class that declares no signals: `Me<gd.Node2D, NoSignals>`.
 @derive(Signals)
 pub enum NoSignals { None }
 
@@ -47,7 +47,8 @@ pub struct MethodAttrs {
 
 /// Exposes `fn T.name(s: T, ..)` to Godot. It may take a `bloodot.Me` right after `s` to reach
 /// its node. To back a property, mark the state parameter, since Blood takes no attributes on the
-/// function itself: `fn T.get_hp(@bloodot.Method(get: "hp") s: T) -> i64`. Emits `T.name_spec()` and `T.name_invoke(..)`, which the generated glue calls.
+/// function itself: `fn T.get_hp(@bloodot.Method(get: "hp") s: T) -> i64`. Emits `T.name_spec()` and
+/// `T.name_invoke(..)`, which the generated glue calls; the latter takes a `Me` if the method does.
 ///
 /// Two methods with the same short name cannot share a namespace, because the compiler reserves
 /// `Method_for_<name>` in it: give each class its own namespace (ADR-004).
@@ -55,7 +56,7 @@ pub struct MethodAttrs {
     derive_method,
     attrs: MethodAttrs,
     outputs: ["fn {T}_spec", "fn {T}_invoke"],
-    uses: [MethodSpec, Param, GodotType, Variant, VariantType, ObjectPtr, Me.of, arg],
+    uses: [MethodSpec, Param, GodotType, Variant, VariantType, arg],
 )
 pub trait Method {}
 
@@ -290,16 +291,14 @@ pub fn derive_method(s: std.meta.Schema) -> std.meta.DerivePlan {
     }
 }
 
-/// The type arguments `[B, S]` when `ty` is `bloodot.Me<B, S>`.
-priv fn me_args(s: std.meta.Schema, ty: std.meta.Ty) -> Option<Vec<std.meta.Ty>> {
+/// Whether `ty` is `bloodot.Me<..>`.
+priv fn is_me(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
     match std.meta.ty_node(s, ty) {
-        std.meta.TyNode.Named { def, args } => {
+        std.meta.TyNode.Named { def, .. } => {
             let info = std.meta.def_info(s, def)
-            if info.path == "bloodot.Me" { return .Some(args) }
-            if info.generic_path == "bloodot.Me" { return .Some(info.type_args) }
-            .None
+            info.path == "bloodot.Me" || info.generic_path == "bloodot.Me"
         },
-        _ => .None,
+        _ => false,
     }
 }
 
@@ -325,11 +324,12 @@ priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let spec_def = std.meta.declared_use(s, "bloodot.MethodSpec")?
     let variant_def = std.meta.declared_use(s, "bloodot.Variant")?
     let vt_def = std.meta.declared_use(s, "bloodot.VariantType")?
-    let object_def = std.meta.declared_use(s, "bloodot.ObjectPtr")?
-    let me_of = std.meta.declared_use(s, "bloodot.Me.of")?
     let arg_def = std.meta.declared_use(s, "bloodot.arg")?
 
-    // invoke(mut s, obj, args): forward each Godot argument, converted, to the target.
+    // invoke(mut s, args) or invoke(mut s, me, args): forward each Godot argument, converted, to
+    // the target. The generator reads from the method's own signature which one it is.
+    let takes_me = sig.params.len() > 1 && is_me(s, sig.params[1].ty)
+    let args_at: u32 = if takes_me { 2 } else { 1 }
     let self_e = std.meta.param(mut b, 0)
     let forwarded: Vec<std.meta.CallArg> = [std.meta.CallArg { convention: sig.params[0].convention, value: self_e }]
     let names: Vec<str> = []
@@ -339,14 +339,13 @@ priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         if !(p.convention is std.meta.Convention.Read) {
             fail refused(p.name, "Godot passes arguments by value: drop `mut`/`move`")
         }
-        if me_args(s, p.ty) is .Some(targs) {
+        if is_me(s, p.ty) {
             if i != 1 { fail refused(p.name, "take `bloodot.Me` right after the state") }
-            let obj = std.meta.param(mut b, 1)
-            let me = call(mut b, me_of, targs, [std.meta.read_arg(obj)])
+            let me = std.meta.param(mut b, 1)
             forwarded.push(std.meta.read_arg(me))
             continue
         }
-        let args_e = std.meta.param(mut b, 2)
+        let args_e = std.meta.param(mut b, args_at)
         let at = std.meta.u64_lit(mut b, names.len())
         let value = call(mut b, arg_def, [p.ty], [std.meta.read_arg(args_e), std.meta.read_arg(at)])
         forwarded.push(std.meta.read_arg(value))
@@ -383,22 +382,24 @@ priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
 
     let spec_ty = std.meta.named_ty(mut b, spec_def)
     let variant_ty = std.meta.named_ty(mut b, variant_def)
-    let object_ty = std.meta.named_ty(mut b, object_def)
     let args_ty = std.meta.push_ty(mut b, .Slice { elem: variant_ty })
     let needs: Vec<std.meta.Ty> = []
     for d in sig.needs { needs.push(std.meta.named_ty(mut b, d)) }
     let none: Vec<std.meta.Ty> = []
+    let params: Vec<std.meta.ParamSig> = [
+        std.meta.ParamSig { name: "s", ty: sig.params[0].ty, convention: .Inout, attrs: [], refined: .None },
+    ]
+    if takes_me {
+        params.push(std.meta.ParamSig { name: "me", ty: sig.params[1].ty, convention: .Read, attrs: [], refined: .None })
+    }
+    params.push(std.meta.ParamSig { name: "args", ty: args_ty, convention: .Read, attrs: [], refined: .None })
     std.meta.items(b, [
         std.meta.Item.Fn {
             name: "${sig.name}_spec", params: [], return_type: spec_ty, needs: none, overflow: .Default, body: spec_body,
         },
         std.meta.Item.Fn {
             name: "${sig.name}_invoke",
-            params: [
-                std.meta.ParamSig { name: "s", ty: sig.params[0].ty, convention: .Inout, attrs: [], refined: .None },
-                std.meta.ParamSig { name: "obj", ty: object_ty, convention: .Read, attrs: [], refined: .None },
-                std.meta.ParamSig { name: "args", ty: args_ty, convention: .Read, attrs: [], refined: .None },
-            ],
+            params,
             return_type: variant_ty, needs, overflow: .Default, body: invoke_body,
         },
     ])

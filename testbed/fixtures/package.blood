@@ -1,5 +1,5 @@
 Package {
     name: "fixtures"
     version: "0.1.0"
-    deps: [Dep { name: "bloodot" }]
+    deps: [Dep { name: "bloodot" }, Dep { name: "gd" }]
 }

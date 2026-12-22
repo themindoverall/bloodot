@@ -101,9 +101,7 @@ typedef struct {
     /* Cached builtin ctors / dtors */
     GDExtensionPtrDestructor dtor_string;
     GDExtensionPtrDestructor dtor_string_name;
-    GDExtensionPtrDestructor dtor_node_path;
     GDExtensionPtrConstructor ctor_string_from_string_name;
-    GDExtensionPtrConstructor ctor_node_path_from_string;
 
     GDExtensionVariantFromTypeConstructorFunc to_variant[GDEXTENSION_VARIANT_TYPE_VARIANT_MAX];
     GDExtensionTypeFromVariantConstructorFunc from_variant[GDEXTENSION_VARIANT_TYPE_VARIANT_MAX];
@@ -113,25 +111,6 @@ typedef struct {
     /* Cached engine method binds */
     GDExtensionMethodBindPtr mb_object_notification;
     GDExtensionMethodBindPtr mb_object_emit_signal;
-    GDExtensionMethodBindPtr mb_engine_is_editor_hint;
-    GDExtensionMethodBindPtr mb_engine_get_fps;
-    GDExtensionMethodBindPtr mb_engine_get_process_frames;
-    GDExtensionMethodBindPtr mb_node_get_name;
-    GDExtensionMethodBindPtr mb_node_set_name;
-    GDExtensionMethodBindPtr mb_node_get_node_or_null;
-    GDExtensionMethodBindPtr mb_node_queue_free;
-    GDExtensionMethodBindPtr mb_node2d_get_position;
-    GDExtensionMethodBindPtr mb_node2d_set_position;
-    GDExtensionMethodBindPtr mb_node2d_get_rotation;
-    GDExtensionMethodBindPtr mb_node2d_set_rotation;
-    GDExtensionMethodBindPtr mb_node2d_get_scale;
-    GDExtensionMethodBindPtr mb_node2d_set_scale;
-    GDExtensionMethodBindPtr mb_canvas_item_get_modulate;
-    GDExtensionMethodBindPtr mb_canvas_item_set_modulate;
-    GDExtensionMethodBindPtr mb_label_set_text;
-    GDExtensionMethodBindPtr mb_label_get_text;
-
-    GDExtensionObjectPtr engine_singleton;
 
     bool editor_hint;
     bool initialized;
@@ -248,23 +227,6 @@ static void gd_sn_destroy(GdStringName *sn) {
     }
 }
 
-static GdNodePath gd_np_from_bytes(const uint8_t *s, size_t len) {
-    GdNodePath out = {0};
-    GdString gs = gd_str_from_bytes(s, len);
-    if (g_api.ctor_node_path_from_string) {
-        GDExtensionConstTypePtr args[1] = { &gs };
-        g_api.ctor_node_path_from_string(&out, args);
-    }
-    gd_str_destroy(&gs);
-    return out;
-}
-
-static void gd_np_destroy(GdNodePath *np) {
-    if (g_api.dtor_node_path && np) {
-        g_api.dtor_node_path(np);
-    }
-}
-
 static uint64_t gd_str_copy_utf8(const GdString *gs, uint8_t *buf, size_t buf_len) {
     if (!g_api.string_to_utf8 || !gs) return 0;
     GDExtensionInt needed = g_api.string_to_utf8(gs, NULL, 0);
@@ -311,34 +273,15 @@ static void gd_load_engine_binds(void) {
     g_api.mb_object_notification = gd_get_mb("Object", "notification", 4023243586LL);
     g_api.mb_object_emit_signal = gd_get_mb("Object", "emit_signal", 4047867050LL);
 
-    g_api.mb_engine_is_editor_hint = gd_get_mb("Engine", "is_editor_hint", 36873697LL);
-    g_api.mb_engine_get_fps = gd_get_mb("Engine", "get_frames_per_second", 1740695150LL);
-    g_api.mb_engine_get_process_frames = gd_get_mb("Engine", "get_process_frames", 3905245786LL);
-
-    g_api.mb_node_get_name = gd_get_mb("Node", "get_name", 2002593661LL);
-    g_api.mb_node_set_name = gd_get_mb("Node", "set_name", 3304788590LL);
-    g_api.mb_node_get_node_or_null = gd_get_mb("Node", "get_node_or_null", 2734337346LL);
-    g_api.mb_node_queue_free = gd_get_mb("Node", "queue_free", 3218959716LL);
-
-    g_api.mb_node2d_get_position = gd_get_mb("Node2D", "get_position", 3341600327LL);
-    g_api.mb_node2d_set_position = gd_get_mb("Node2D", "set_position", 743155724LL);
-    g_api.mb_node2d_get_rotation = gd_get_mb("Node2D", "get_rotation", 1740695150LL);
-    g_api.mb_node2d_set_rotation = gd_get_mb("Node2D", "set_rotation", 373806689LL);
-    g_api.mb_node2d_get_scale = gd_get_mb("Node2D", "get_scale", 3341600327LL);
-    g_api.mb_node2d_set_scale = gd_get_mb("Node2D", "set_scale", 743155724LL);
-
-    g_api.mb_canvas_item_get_modulate = gd_get_mb("CanvasItem", "get_modulate", 3444240500LL);
-    g_api.mb_canvas_item_set_modulate = gd_get_mb("CanvasItem", "set_modulate", 2920490490LL);
-
-    g_api.mb_label_set_text = gd_get_mb("Label", "set_text", 83702148LL);
-    g_api.mb_label_get_text = gd_get_mb("Label", "get_text", 201670096LL);
-
-    if (g_api.global_get_singleton) {
-        GdStringName eng_sn = gd_sn_from_cstr("Engine");
-        g_api.engine_singleton = g_api.global_get_singleton(&eng_sn);
-        gd_sn_destroy(&eng_sn);
+    GDExtensionMethodBindPtr in_editor = gd_get_mb("Engine", "is_editor_hint", 36873697LL);
+    if (g_api.global_get_singleton && in_editor) {
+        GdStringName name = gd_sn_from_cstr("Engine");
+        GDExtensionObjectPtr engine = g_api.global_get_singleton(&name);
+        gd_sn_destroy(&name);
+        GDExtensionBool yes = 0;
+        if (engine) g_api.object_method_bind_ptrcall(in_editor, engine, NULL, &yes);
+        g_api.editor_hint = yes != 0;
     }
-    g_api.editor_hint = bloodot_engine_is_editor_hint() != 0;
 }
 
 /* -------- Trap firewall -------- */
@@ -770,11 +713,9 @@ uint8_t bloodot_bootstrap(
     if (g_api.variant_get_ptr_destructor) {
         g_api.dtor_string = g_api.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_STRING);
         g_api.dtor_string_name = g_api.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME);
-        g_api.dtor_node_path = g_api.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_NODE_PATH);
     }
     if (g_api.variant_get_ptr_constructor) {
         g_api.ctor_string_from_string_name = g_api.variant_get_ptr_constructor(GDEXTENSION_VARIANT_TYPE_STRING, 2);
-        g_api.ctor_node_path_from_string = g_api.variant_get_ptr_constructor(GDEXTENSION_VARIANT_TYPE_NODE_PATH, 2);
     }
     if (g_api.get_variant_from_type && g_api.get_variant_to_type) {
         for (int t = 1; t < GDEXTENSION_VARIANT_TYPE_VARIANT_MAX; t++) {
@@ -1467,137 +1408,4 @@ void bloodot_emit_finish(uint64_t emit_ptr) {
     }
     emit_now(e);
     emit_free(e);
-}
-
-/* -------- Engine singleton helpers -------- */
-
-uint8_t bloodot_engine_is_editor_hint(void) {
-    if (!g_api.engine_singleton || !g_api.mb_engine_is_editor_hint) return 0;
-    uint8_t ret = 0;
-    g_api.object_method_bind_ptrcall(g_api.mb_engine_is_editor_hint, g_api.engine_singleton, NULL, &ret);
-    return ret ? 1 : 0;
-}
-
-double bloodot_engine_get_fps(void) {
-    if (!g_api.engine_singleton || !g_api.mb_engine_get_fps) return 0.0;
-    double ret = 0.0;
-    g_api.object_method_bind_ptrcall(g_api.mb_engine_get_fps, g_api.engine_singleton, NULL, &ret);
-    return ret;
-}
-
-uint64_t bloodot_engine_get_process_frames(void) {
-    if (!g_api.engine_singleton || !g_api.mb_engine_get_process_frames) return 0;
-    int64_t ret = 0;
-    g_api.object_method_bind_ptrcall(g_api.mb_engine_get_process_frames, g_api.engine_singleton, NULL, &ret);
-    return ret > 0 ? (uint64_t)ret : 0;
-}
-
-/* -------- Node / Node2D / CanvasItem / Label helpers -------- */
-
-uint64_t bloodot_node_get_name(uint64_t obj_ptr, uint8_t *buf, size_t buf_len) {
-    if (!obj_ptr || !g_api.mb_node_get_name || !g_api.ctor_string_from_string_name) return 0;
-    GdStringName sn = {0};
-    g_api.object_method_bind_ptrcall(g_api.mb_node_get_name, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, &sn);
-    GdString gs = {0};
-    GDExtensionConstTypePtr args[1] = { &sn };
-    g_api.ctor_string_from_string_name(&gs, args);
-    uint64_t n = gd_str_copy_utf8(&gs, buf, buf_len);
-    gd_str_destroy(&gs);
-    gd_sn_destroy(&sn);
-    return n;
-}
-
-void bloodot_node_set_name(uint64_t obj_ptr, const uint8_t *name, size_t name_len) {
-    if (!obj_ptr || !g_api.mb_node_set_name) return;
-    GdStringName sn = gd_sn_from_bytes(name, name_len);
-    GDExtensionConstTypePtr args[1] = { &sn };
-    g_api.object_method_bind_ptrcall(g_api.mb_node_set_name, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, NULL);
-    gd_sn_destroy(&sn);
-}
-
-uint64_t bloodot_node_get_node_or_null(uint64_t obj_ptr, const uint8_t *path, size_t path_len) {
-    if (!obj_ptr || !g_api.mb_node_get_node_or_null) return 0;
-    GdNodePath np = gd_np_from_bytes(path, path_len);
-    GDExtensionConstTypePtr args[1] = { &np };
-    GDExtensionObjectPtr out = NULL;
-    g_api.object_method_bind_ptrcall(g_api.mb_node_get_node_or_null, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, &out);
-    gd_np_destroy(&np);
-    return (uint64_t)(uintptr_t)out;
-}
-
-void bloodot_node_queue_free(uint64_t obj_ptr) {
-    if (!obj_ptr || !g_api.mb_node_queue_free) return;
-    g_api.object_method_bind_ptrcall(g_api.mb_node_queue_free, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, NULL);
-}
-
-void bloodot_node2d_get_position(uint64_t obj_ptr, BloodotVec2 *out) {
-    if (!out) return;
-    out->x = 0.0f; out->y = 0.0f;
-    if (!obj_ptr || !g_api.mb_node2d_get_position) return;
-    g_api.object_method_bind_ptrcall(g_api.mb_node2d_get_position, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, out);
-}
-
-void bloodot_node2d_set_position(uint64_t obj_ptr, float x, float y) {
-    if (!obj_ptr || !g_api.mb_node2d_set_position) return;
-    BloodotVec2 v = { x, y };
-    GDExtensionConstTypePtr args[1] = { &v };
-    g_api.object_method_bind_ptrcall(g_api.mb_node2d_set_position, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, NULL);
-}
-
-double bloodot_node2d_get_rotation(uint64_t obj_ptr) {
-    if (!obj_ptr || !g_api.mb_node2d_get_rotation) return 0.0;
-    double ret = 0.0;
-    g_api.object_method_bind_ptrcall(g_api.mb_node2d_get_rotation, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, &ret);
-    return ret;
-}
-
-void bloodot_node2d_set_rotation(uint64_t obj_ptr, double radians) {
-    if (!obj_ptr || !g_api.mb_node2d_set_rotation) return;
-    GDExtensionConstTypePtr args[1] = { &radians };
-    g_api.object_method_bind_ptrcall(g_api.mb_node2d_set_rotation, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, NULL);
-}
-
-void bloodot_node2d_get_scale(uint64_t obj_ptr, BloodotVec2 *out) {
-    if (!out) return;
-    out->x = 1.0f; out->y = 1.0f;
-    if (!obj_ptr || !g_api.mb_node2d_get_scale) return;
-    g_api.object_method_bind_ptrcall(g_api.mb_node2d_get_scale, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, out);
-}
-
-void bloodot_node2d_set_scale(uint64_t obj_ptr, float x, float y) {
-    if (!obj_ptr || !g_api.mb_node2d_set_scale) return;
-    BloodotVec2 v = { x, y };
-    GDExtensionConstTypePtr args[1] = { &v };
-    g_api.object_method_bind_ptrcall(g_api.mb_node2d_set_scale, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, NULL);
-}
-
-void bloodot_canvas_item_get_modulate(uint64_t obj_ptr, BloodotColor *out) {
-    if (!out) return;
-    out->r = 1.0f; out->g = 1.0f; out->b = 1.0f; out->a = 1.0f;
-    if (!obj_ptr || !g_api.mb_canvas_item_get_modulate) return;
-    g_api.object_method_bind_ptrcall(g_api.mb_canvas_item_get_modulate, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, out);
-}
-
-void bloodot_canvas_item_set_modulate(uint64_t obj_ptr, float r, float g, float b, float a) {
-    if (!obj_ptr || !g_api.mb_canvas_item_set_modulate) return;
-    BloodotColor c = { r, g, b, a };
-    GDExtensionConstTypePtr args[1] = { &c };
-    g_api.object_method_bind_ptrcall(g_api.mb_canvas_item_set_modulate, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, NULL);
-}
-
-void bloodot_label_set_text(uint64_t obj_ptr, const uint8_t *text, size_t text_len) {
-    if (!obj_ptr || !g_api.mb_label_set_text) return;
-    GdString gs = gd_str_from_bytes(text, text_len);
-    GDExtensionConstTypePtr args[1] = { &gs };
-    g_api.object_method_bind_ptrcall(g_api.mb_label_set_text, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, args, NULL);
-    gd_str_destroy(&gs);
-}
-
-uint64_t bloodot_label_get_text(uint64_t obj_ptr, uint8_t *buf, size_t buf_len) {
-    if (!obj_ptr || !g_api.mb_label_get_text) return 0;
-    GdString gs = {0};
-    g_api.object_method_bind_ptrcall(g_api.mb_label_get_text, (GDExtensionObjectPtr)(uintptr_t)obj_ptr, NULL, &gs);
-    uint64_t n = gd_str_copy_utf8(&gs, buf, buf_len);
-    gd_str_destroy(&gs);
-    return n;
 }

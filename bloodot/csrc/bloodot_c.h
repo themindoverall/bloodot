@@ -158,30 +158,6 @@ void bloodot_emit_push_color(uint64_t emit_ptr, float r, float g, float b, float
 void bloodot_emit_push_string(uint64_t emit_ptr, const uint8_t *s, size_t s_len);
 void bloodot_emit_finish(uint64_t emit_ptr);
 
-/* Engine singleton helpers */
-uint8_t bloodot_engine_is_editor_hint(void);
-double bloodot_engine_get_fps(void);
-uint64_t bloodot_engine_get_process_frames(void);
-
-/* Node / Node2D / CanvasItem / Label helpers */
-uint64_t bloodot_node_get_name(uint64_t obj_ptr, uint8_t *buf, size_t buf_len);
-void bloodot_node_set_name(uint64_t obj_ptr, const uint8_t *name, size_t name_len);
-uint64_t bloodot_node_get_node_or_null(uint64_t obj_ptr, const uint8_t *path, size_t path_len);
-void bloodot_node_queue_free(uint64_t obj_ptr);
-
-void bloodot_node2d_get_position(uint64_t obj_ptr, BloodotVec2 *out);
-void bloodot_node2d_set_position(uint64_t obj_ptr, float x, float y);
-double bloodot_node2d_get_rotation(uint64_t obj_ptr);
-void bloodot_node2d_set_rotation(uint64_t obj_ptr, double radians);
-void bloodot_node2d_get_scale(uint64_t obj_ptr, BloodotVec2 *out);
-void bloodot_node2d_set_scale(uint64_t obj_ptr, float x, float y);
-
-void bloodot_canvas_item_get_modulate(uint64_t obj_ptr, BloodotColor *out);
-void bloodot_canvas_item_set_modulate(uint64_t obj_ptr, float r, float g, float b, float a);
-
-void bloodot_label_set_text(uint64_t obj_ptr, const uint8_t *text, size_t text_len);
-uint64_t bloodot_label_get_text(uint64_t obj_ptr, uint8_t *buf, size_t buf_len);
-
 #ifdef __cplusplus
 }
 #endif

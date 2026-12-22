@@ -81,26 +81,4 @@ pub extern service Raw {
     fn emit_push_color(emit_ptr: u64, r: f32, g: f32, b: f32, a: f32) = "bloodot_emit_push_color"
     fn emit_push_string(emit_ptr: u64, s: [u8]) = "bloodot_emit_push_string"
     fn emit_finish(emit_ptr: u64) = "bloodot_emit_finish"
-
-    fn engine_is_editor_hint() -> u8 = "bloodot_engine_is_editor_hint"
-    fn engine_get_fps() -> f64 = "bloodot_engine_get_fps"
-    fn engine_get_process_frames() -> u64 = "bloodot_engine_get_process_frames"
-
-    fn node_get_name(obj_ptr: u64, mut buf: [u8]) -> u64 = "bloodot_node_get_name"
-    fn node_set_name(obj_ptr: u64, name: [u8]) = "bloodot_node_set_name"
-    fn node_get_node_or_null(obj_ptr: u64, path: [u8]) -> u64 = "bloodot_node_get_node_or_null"
-    fn node_queue_free(obj_ptr: u64) = "bloodot_node_queue_free"
-
-    fn node2d_get_position(obj_ptr: u64, mut out: Vector2) = "bloodot_node2d_get_position"
-    fn node2d_set_position(obj_ptr: u64, x: f32, y: f32) = "bloodot_node2d_set_position"
-    fn node2d_get_rotation(obj_ptr: u64) -> f64 = "bloodot_node2d_get_rotation"
-    fn node2d_set_rotation(obj_ptr: u64, radians: f64) = "bloodot_node2d_set_rotation"
-    fn node2d_get_scale(obj_ptr: u64, mut out: Vector2) = "bloodot_node2d_get_scale"
-    fn node2d_set_scale(obj_ptr: u64, x: f32, y: f32) = "bloodot_node2d_set_scale"
-
-    fn canvas_item_get_modulate(obj_ptr: u64, mut out: Color) = "bloodot_canvas_item_get_modulate"
-    fn canvas_item_set_modulate(obj_ptr: u64, r: f32, g: f32, b: f32, a: f32) = "bloodot_canvas_item_set_modulate"
-
-    fn label_set_text(obj_ptr: u64, text: [u8]) = "bloodot_label_set_text"
-    fn label_get_text(obj_ptr: u64, mut buf: [u8]) -> u64 = "bloodot_label_get_text"
 }

@@ -21,10 +21,7 @@ pub fn run_in(start: str, o: RunOptions, echo: bool, mut report: Report) -> u8 n
 
 pub fn run_game(p: Project, o: RunOptions, echo: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
     // Without Godot the build would be wasted time.
-    let version = godot_version(p.root)?
-    if !config.is_at_least(version, p.config.godot) {
-        fail failure(EXIT_TOOLCHAIN, "godot_old", "Godot ${version} is older than `toolchain.godot`, ${p.config.godot}", "install Godot ${p.config.godot} or later")
-    }
+    let _ = godot_for(p)?
     let scene = scene_path(o.scene)
     if scene.starts_with("res://") && !is_there(p.at("godot/${scene[6u64..scene.len()]}")) {
         fail failure(EXIT_USAGE, "no_scene", "the scene `${scene}` does not exist", "name a scene inside `godot/`, like `scenes/main.tscn`")

@@ -20,13 +20,13 @@ pub struct Ticker {
     pub last: Option<str> = .None
 }
 
-pub fn Ticker.process(mut s: Ticker, me: bloodot.Me<bloodot.Node2D, Signals>, delta: f64) needs { bloodot.Scene } {
+pub fn Ticker.process(mut s: Ticker, me: bloodot.Me<gd.Node2D, Signals>, delta: f64) needs { bloodot.Scene, gd.Godot } {
     s.frames = s.frames + 1
 }
 
 /// Each tick builds on the last bit of the one before, so a game that restored a rounded state
 /// or ran one tick too many ends somewhere else.
-pub fn Ticker.physics_process(mut s: Ticker, me: bloodot.Me<bloodot.Node2D, Signals>, delta: f64) needs { bloodot.Scene } {
+pub fn Ticker.physics_process(mut s: Ticker, me: bloodot.Me<gd.Node2D, Signals>, delta: f64) needs { bloodot.Scene, gd.Godot } {
     s.ticks = s.ticks + 1
     let step = (s.speed * delta).to_f32()
     s.place = bloodot.Vector2 { x: s.place.x * 0.99f32 + step, y: s.place.y + step / 3.0f32 }

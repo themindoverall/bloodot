@@ -186,6 +186,12 @@ priv fn typed<T: Class>(obj: Obj) -> T {
     Class.from_checked(Checked { class: key.id, obj })
 }
 
+/// Godot's name for class `T`.
+pub fn class_name<T: Class>() -> str {
+    let key: ClassKey<T> = Class.key()
+    key.create[2u64..key.create.len()].clone()
+}
+
 /// The object as a `T`, if it is one.
 pub fn cast<T: Class, F: Class>(from: F) -> Option<T> needs { Godot } {
     let key: ClassKey<T> = Class.key()

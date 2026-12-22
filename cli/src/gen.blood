@@ -12,10 +12,21 @@ pub struct ClassInfo {
     /// Lifecycle functions present, by short name (`ready`, `present_physics`, ..).
     pub hooks: Vec<str>
     /// `@derive(bloodot.Method)` functions, by short name, sorted.
-    pub methods: Vec<str>
+    pub methods: Vec<Exposed>
+    /// The engine class in the functions' `bloodot.Me`, such as `gd.Node2D`; empty when no
+    /// function takes one.
+    pub handle: str
     /// The struct derives `std.Json` too, so the dev bridge can read and restore its state.
     pub json: bool
 }
+
+/// One `@derive(bloodot.Method)` function.
+@derive(std.Eq, std.Show)
+pub struct Exposed { pub name: str, pub takes_me: bool }
+
+/// A definition as `blood map --sig` lists it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Named { pub name: str, pub sig: str = "" }
 
 @derive(std.Eq, std.Show)
 pub enum GenError {
@@ -25,6 +36,11 @@ pub enum GenError {
     ManySignals { namespace_name: str }
     /// `present` shows the frame `process` returns, so it cannot stand alone.
     PresentWithoutTick { class: str, present: str, tick: str }
+    /// The first argument of `bloodot.Me` is not a class of the `gd` package.
+    BadHandle { function: str, handle: str }
+    /// Two functions of a class name different engine classes.
+    MixedHandles { class: str, first: str, second: str }
+    HookWithoutMe { function: str }
     BadBuildHash { text: str }
 }
 
@@ -34,6 +50,9 @@ pub fn GenError.code(e: GenError) -> str {
         .SharedNamespace { .. } => "shared_namespace",
         .ManySignals { .. } => "many_signals",
         .PresentWithoutTick { .. } => "present_without_tick",
+        .BadHandle { .. } => "bad_handle",
+        .MixedHandles { .. } => "mixed_handles",
+        .HookWithoutMe { .. } => "hook_without_me",
         .BadBuildHash { .. } => "bad_build_hash",
     }
 }
@@ -46,6 +65,9 @@ pub fn GenError.message(e: GenError) -> str {
         .ManySignals { namespace_name } =>
             "namespace `${namespace_name}` has more than one `@derive(bloodot.Signals)` enum: keep one per class",
         .PresentWithoutTick { class, present, tick } => "`${class}.${present}` needs `${class}.${tick}` to return its frame",
+        .BadHandle { function, handle } => "`${function}` takes `bloodot.Me<${handle}, ..>`: name the class's base from the `gd` package, like `gd.Node2D`",
+        .MixedHandles { class, first, second } => "functions of `${class}` take both `bloodot.Me<${first}, ..>` and `bloodot.Me<${second}, ..>`: use the class's base in all of them",
+        .HookWithoutMe { function } => "`${function}` needs its node: take `me: bloodot.Me<gd.Node2D, Signals>`, with the class's own base",
         .BadBuildHash { text } => "`${text}` is not a build hash: use 1 to 128 of A-Z a-z 0-9 . _ : -",
     }
 }
@@ -77,9 +99,11 @@ priv fn companion(name: str, prefix: str) -> Option<(str, str)> {
 }
 
 /// Finds the classes among a package's definition names, sorted by path.
-pub fn discover(package: str, names: [str]) -> Vec<ClassInfo> fails { GenError } {
-    let sorted: Vec<str> = [n.clone() for n in names]
+pub fn discover(package: str, defs: [Named]) -> Vec<ClassInfo> fails { GenError } {
+    let sorted: Vec<str> = [d.name.clone() for d in defs]
     sorted.sort()
+    let sigs: Map<str, str> = Map.new()
+    for d in defs { sigs.insert(d.name.clone(), d.sig.clone()) }
     let known: Set<str> = Set.new()
     for n in sorted { let _ = known.insert(n.clone()) }
 
@@ -101,7 +125,7 @@ pub fn discover(package: str, names: [str]) -> Vec<ClassInfo> fails { GenError }
             }
             owners.insert(ns.clone(), path.clone())
             let json = known.contains("${ns}.Json_for_${ty}")
-            classes.push(class_info(path, signals.get_cloned(ns), sorted, known, json)?)
+            classes.push(class_info(path, signals.get_cloned(ns), sorted, known, sigs, json)?)
         }
     }
     if classes.len() == 0 { fail GenError.NoClasses { package: package.clone() } }
@@ -109,7 +133,7 @@ pub fn discover(package: str, names: [str]) -> Vec<ClassInfo> fails { GenError }
 }
 
 priv fn class_info(
-    path: str, signals: Option<str>, sorted: [str], known: Set<str>, json: bool,
+    path: str, signals: Option<str>, sorted: [str], known: Set<str>, sigs: Map<str, str>, json: bool,
 ) -> ClassInfo fails { GenError } {
     let present: Vec<str> = []
     for h in hooks() {
@@ -121,15 +145,46 @@ priv fn class_info(
             present.push(show)
         }
     }
+    let handle = ""
+    for h in present {
+        // A tick with a presenter runs without its node; the presenter gets it.
+        let show = presenter(h)
+        if show != "" && has(present, show) { continue }
+        let function = "${path}.${h}"
+        let .Some(found) = me_handle(function, sigs)? else { fail GenError.HookWithoutMe { function } }
+        same_handle(path, mut handle, found)?
+    }
     let prefix = "${path}."
-    let methods: Vec<str> = []
+    let methods: Vec<Exposed> = []
     for n in sorted {
         if !n.starts_with(prefix) || !n.ends_with("_invoke") { continue }
         let short = n[prefix.len()..n.len() - 7u64].clone()
         // Only a derived method has the matching spec beside it.
-        if known.contains("${path}.${short}_spec") { methods.push(short) }
+        if !known.contains("${path}.${short}_spec") { continue }
+        let found = me_handle("${path}.${short}", sigs)?
+        if found is .Some(h) { same_handle(path, mut handle, h)? }
+        methods.push(Exposed { name: short, takes_me: found.is_some() })
     }
-    ClassInfo { path: path.clone(), signals: signals.clone(), hooks: present, methods, json }
+    ClassInfo { path: path.clone(), signals: signals.clone(), hooks: present, methods, handle, json }
+}
+
+/// `gd.Node2D` from a function that takes `me: bloodot.Me<gd.Node2D, Signals>`; `None` for one
+/// that takes no `Me`.
+priv fn me_handle(function: str, sigs: Map<str, str>) -> Option<str> fails { GenError } {
+    let sig = sigs.get_cloned(function) ?? ""
+    let at = try { sig.find("bloodot.Me<")? } catch { std.NotFound => return .None }
+    let rest = sig[at + 11u64..sig.len()]
+    let end = try { rest.find(",")? } catch { std.NotFound => rest.len() }
+    let handle = rest[0u64..end].trim()
+    let plain = handle.starts_with("gd.") && handle.len() > 3u64
+    for b in std.bytes.of_str(handle) { if !std.text.is_ascii_alnum(b) && b != 46u8 && b != 95u8 { plain = false } }
+    if !plain { fail GenError.BadHandle { function: function.clone(), handle } }
+    .Some(handle)
+}
+
+priv fn same_handle(class: str, mut handle: str, found: str) fails { GenError } {
+    if handle == "" { handle = found.clone() }
+    if handle != found { fail GenError.MixedHandles { class: class.clone(), first: handle.clone(), second: found.clone() } }
 }
 
 // -------- rendering --------
@@ -157,7 +212,7 @@ pub fn Bridge.new(build_hash: str) -> Bridge fails { GenError } {
 }
 
 /// The glue package's source: two exports, and for each class one function that may touch C and
-/// two that run game code holding only `bloodot.Scene`.
+/// two that run game code holding only `bloodot.Scene` and `gd.Godot`.
 pub fn render(glue: str, classes: [ClassInfo], bridge: Option<Bridge>) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("// Generated by `bloodot gen`. Do not edit: change the game package and run it again.\n")
@@ -176,7 +231,7 @@ pub fn init(get_proc_addr: u64, library: u64, init_out: u64) -> u8 {
 pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f64) -> u32 {
     let inst = bloodot.Instance { raw: inst_raw }
     let ctx = bloodot.CallCtx { raw: ctx_raw }
-    provide { bloodot.Raw, bloodot.LiveScene } {
+    provide { bloodot.Raw, bloodot.LiveScene, bloodot.Ptrcall, gd.LiveGodot } {
         match class_id {
 
 """)
@@ -210,7 +265,10 @@ pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f6
 
 priv fn register_call(mut out: std.bytes.Bytes, id: u64, c: ClassInfo) {
     let slots = ["bloodot.glue.${h.slot}" for h in hooks() if has(c.hooks, h.name)]
-    let specs = ["${c.path}.${m}_spec()" for m in c.methods]
+    let specs = ["${c.path}.${m.name}_spec()" for m in c.methods]
+    if c.handle != "" {
+        out.push_str("    bloodot.glue.require_base(${c.path}.class_spec(), gd.class_name<${c.handle}>())\n")
+    }
     out.push_str("    bloodot.glue.register(\n        ${id}u32,\n")
     out.push_str("        ${c.path}.class_spec(),\n")
     out.push_str("        [${std.text.join(slots, ", ")}],\n")
@@ -222,7 +280,7 @@ priv fn register_call(mut out: std.bytes.Bytes, id: u64, c: ClassInfo) {
 
 priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo, bridge: bool) {
     out.push_str("\n// -------- ${c.path} --------\n\n")
-    out.push_str("priv fn enter_${id}(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Scene } {\n")
+    out.push_str("priv fn enter_${id}(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Ptrcall, bloodot.Scene, gd.Godot } {\n")
     out.push_str("    if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<${c.path}>(inst) }\n")
     out.push_str("    if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<${c.path}>(inst) }\n")
     if bridge {
@@ -230,13 +288,19 @@ priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo, bridge: bool)
         out.push_str("    if bloodot.glue.is_state_slot(slot) { return bloodot.glue.${answer} }\n")
     }
     out.push_str("    let handle = bloodot.glue.handle(inst)\n")
+    // A class none of whose functions takes a node has no use for one.
+    let me = if c.handle == "" { "" } else { ", me" }
+    let me_param = if c.handle == "" { "" } else {
+        ", me: bloodot.Me<${c.handle}, ${c.signals.clone() ?? "bloodot.NoSignals"}>"
+    }
+    if c.handle != "" { out.push_str("    let me = bloodot.Me.of(inst.object(), gd.handle<${c.handle}>(inst.object()))\n") }
     out.push_str("    if slot < bloodot.glue.SLOT_METHOD {\n")
-    out.push_str("        bloodot.glue.finish_hook(hook_${id}(slot, handle, inst.object(), delta), \"${c.path}\")\n")
+    out.push_str("        bloodot.glue.finish_hook(hook_${id}(slot, handle${me}, delta), \"${c.path}\")\n")
     out.push_str("    } else {\n")
-    out.push_str("        bloodot.glue.finish_call(ctx, call_${id}(slot, handle, inst.object(), bloodot.glue.args(ctx)), \"${c.path}\")\n")
+    out.push_str("        bloodot.glue.finish_call(ctx, call_${id}(slot, handle${me}, bloodot.glue.args(ctx)), \"${c.path}\")\n")
     out.push_str("    }\n}\n\n")
 
-    out.push_str("priv fn hook_${id}(slot: u32, handle: u64, obj: bloodot.ObjectPtr, delta: f64) -> bool needs { bloodot.Scene } {\n")
+    out.push_str("priv fn hook_${id}(slot: u32, handle: u64${me_param}, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {\n")
     out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return false }\n")
     out.push_str("    match slot {\n")
     for h in hooks() {
@@ -244,11 +308,12 @@ priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo, bridge: bool)
     }
     out.push_str("        _ => bloodot.glue.put(handle, move s),\n    }\n    true\n}\n\n")
 
-    out.push_str("priv fn call_${id}(slot: u32, handle: u64, obj: bloodot.ObjectPtr, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene } {\n")
+    out.push_str("priv fn call_${id}(slot: u32, handle: u64${me_param}, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {\n")
     out.push_str("    let .Some(s) = bloodot.glue.take<${c.path}>(handle) else { return .None }\n")
     out.push_str("    let result = match slot {\n")
     for i in 0u64..c.methods.len() {
-        out.push_str("        ${16u64 + i}u32 => ${c.path}.${c.methods[i]}_invoke(mut s, obj, args),\n")
+        let m = c.methods[i]
+        out.push_str("        ${16u64 + i}u32 => ${c.path}.${m.name}_invoke(mut s, ${if m.takes_me { "me, " } else { "" }}args),\n")
     }
     out.push_str("        _ => bloodot.glue.prop(mut s, slot, args),\n    }\n")
     out.push_str("    bloodot.glue.put(handle, move s)\n    .Some(result)\n}\n")
@@ -262,10 +327,10 @@ priv fn hook_arm(mut out: std.bytes.Bytes, c: ClassInfo, h: Hook) {
     if show != "" && has(c.hooks, show) {
         out.push_str("            let frame = ${c.path}.${h.name}(mut s, delta)\n")
         out.push_str("            bloodot.glue.put(handle, move s)\n")
-        out.push_str("            ${c.path}.${show}(bloodot.Me.of(obj), frame)\n")
+        out.push_str("            ${c.path}.${show}(me, frame)\n")
     } else {
         let delta = if show != "" { ", delta" } else { "" }
-        out.push_str("            ${c.path}.${h.name}(mut s, bloodot.Me.of(obj)${delta})\n")
+        out.push_str("            ${c.path}.${h.name}(mut s, me${delta})\n")
         out.push_str("            bloodot.glue.put(handle, move s)\n")
     }
     out.push_str("        },\n")
@@ -286,6 +351,7 @@ Package {
     version: "0.1.0"
     deps: [
         Dep { name: "bloodot", allow_ffi: true }
+        Dep { name: "gd", allow_ffi: true }
         Dep { name: "${game}", allow_ffi: true }
 ${extra}    ]
     ffi: Ffi { symbols: ["bloodot_*"] }

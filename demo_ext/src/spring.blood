@@ -40,8 +40,8 @@ pub struct Frame {
 
 pub fn Spring.position(s: Spring) -> bloodot.Vector2 { bloodot.Vector2.from_f64(s.pos_x, s.pos_y) }
 
-pub fn Spring.ready(mut s: Spring, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
-    s.start_at(me.node().position())
+pub fn Spring.ready(mut s: Spring, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    s.start_at(me.node().get_position())
 }
 
 /// Puts a new spring where the scene placed it. The scene sets `target` before that position is
@@ -79,7 +79,7 @@ pub fn Spring.physics_process(mut s: Spring, delta: f64) -> Frame {
     Frame { pos: s.position(), rotation: std.f64.atan2(s.vel_y, s.vel_x) * lean, just_settled }
 }
 
-pub fn Spring.present_physics(me: bloodot.Me<bloodot.Node2D, Signals>, frame: Frame) needs { bloodot.Scene } {
+pub fn Spring.present_physics(me: bloodot.Me<gd.Node2D, Signals>, frame: Frame) needs { bloodot.Scene, gd.Godot } {
     let node = me.node()
     node.set_position(frame.pos)
     node.set_rotation(frame.rotation)
@@ -112,7 +112,7 @@ pub fn Spring.apply_impulse(mut s: Spring, impulse: bloodot.Vector2) {
 }
 
 @derive(bloodot.Method)
-pub fn Spring.snap_to_target(mut s: Spring, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
+pub fn Spring.snap_to_target(mut s: Spring, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
     s.rest_at(s.target ?? s.position())
     me.node().set_position(s.position())
     me.node().set_rotation(0.0)

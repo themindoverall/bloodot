@@ -7,7 +7,8 @@ FLAGS=()
 [[ "${1:-}" == "--release" ]] && FLAGS=(--release)
 mkdir -p .bloodot/release_game/bin demo/bin testbed/godot/bin testbed/godot_dev/bin
 
-echo "[1/5] Generating glue..."
+echo "[1/5] Generating the Godot bindings and glue..."
+bindgen/generate.sh
 blood build bloodot_cli.main -o .bloodot/bloodot
 .bloodot/bloodot gen demo_ext -o demo_glue
 .bloodot/bloodot gen fixtures -o testbed/fixtures_glue

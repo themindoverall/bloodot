@@ -1,0 +1,55 @@
+/// The `gd` package inside a project: typed calls for the whole API of the Godot on this machine.
+namespace bloodot_cli
+
+/// Where the generated bindings stand inside a project. bloodot owns that folder.
+pub const BINDINGS_DIR: str = ".bloodot/gd"
+
+/// Generates `gd` when this Godot, this bloodot or the runtime library differs from what made the
+/// present one. Without Godot, bindings that are otherwise current stay in use.
+pub fn sync_bindings(p: Project, here: config.Lock, mut report: Report) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let stamp_file = p.at(".bloodot/gd.stamp")
+    let made_by = "runtime = ${here.runtime}\nprogram = ${program_hash()}\n"
+    let stamp = std.sys.Fs.read_text(stamp_file) ?? ""
+    let current = stamp.ends_with(made_by) && is_there(p.at("${BINDINGS_DIR}/package.blood"))
+    if current && (here.godot == "" || stamp == "godot = ${here.godot}\n${made_by}") { return }
+
+    let version = godot_for(p)?
+    let api = p.at(".bloodot/api")
+    let file = "${api}/extension_api.json"
+    try {
+        std.sys.Fs.make_dir_all(api)?
+        // An old description must not pass for a new one if Godot writes none.
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+    } catch { std.sys.IoError { .. } => fail cannot("write", api) }
+    // Without `--quit-after`, a Godot that does not know the flag would open and wait.
+    let o = capture("godot", ["--headless", "--quit-after", "100", "--dump-extension-api-with-docs"], api, 120)?
+    if !is_there(file) {
+        fail failure(EXIT_ENGINE, "no_api_dump", "Godot ${version} wrote no description of its API: ${both(o)}", "run `godot --headless --dump-extension-api-with-docs` to see it alone")
+    }
+    let made = try { bloodot_bindgen.generate(file, p.at("${RUNTIME_DIR}/gd"), p.at(BINDINGS_DIR), true)? } catch {
+        e => fail failure(EXIT_TOOLCHAIN, "bindings_failed", e.message(), "use the Godot version in `bloodot.lock`"),
+    }
+    if made.written > 0u64 { report.changed.push(BINDINGS_DIR.clone()) }
+    try {
+        // 12 MB that nothing reads again.
+        std.sys.Fs.remove(file)?
+        std.sys.write_text(stamp_file, "godot = ${version}\n${made_by}")?
+    } catch { std.sys.IoError { .. } => fail cannot("write", stamp_file) }
+}
+
+/// The installed Godot's version, if it is as new as the project asks.
+pub fn godot_for(p: Project) -> str needs { std.sys.Process } fails { Failure } {
+    let version = godot_version(p.root)?
+    if !config.is_at_least(version, p.config.godot) {
+        fail failure(EXIT_TOOLCHAIN, "godot_old", "Godot ${version} is older than `toolchain.godot`, ${p.config.godot}", "install Godot ${p.config.godot} or later")
+    }
+    version
+}
+
+/// Stands for the generator's version: a bloodot built from other source may generate other text.
+priv fn program_hash() -> str needs { std.sys.Fs, std.sys.Process } {
+    try {
+        let bytes = std.sys.Fs.read(std.sys.Fs.resolve(std.sys.Process.self_path()?)?)?
+        std.enc.hex_32(std.hash.blake3(bytes))
+    } catch { std.sys.IoError { .. } => "" }
+}

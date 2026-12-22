@@ -74,6 +74,7 @@ godot/            yours       the Godot project: scenes, assets, project.godot
 godot/_gen/       bloodot's   the extension file and the built library
 glue/             bloodot's   connects game/ to Godot
 .bloodot/runtime  bloodot's   the runtime library, copied from this bloodot
+.bloodot/gd       bloodot's   typed calls for the whole API of your Godot
 ```
 
 Do not edit or commit what is bloodot's, except the lock: `bloodot sync` writes it again. In
@@ -86,6 +87,7 @@ priv fn classes() -> str {
     out.push(excerpt(source, "@derive(bloodot.Signals)", "/// What one tick shows."))
     out.push("\nHooks are found by name: `enter_tree`, `ready`, `process`, `physics_process`, `exit_tree`.\n\n")
     out.push(excerpt(source, "pub fn Ball.ready", "pub fn Ball.start_at"))
+    out.push("\n`me.node()` is the class's own node, and `gd` holds Godot's API under snake_case names. Methods of\nan ancestor need a step up first: `me.node().as_node().get_name()`. To find one, search the\ngenerated source: `grep -rn 'fn Timer\\.' .bloodot/gd/src`.\n")
     out.push("\nWith a `present` function, `process` takes no engine and returns the frame to show, so tests can\ncall it. `present_physics` does the same for `physics_process`.\n\n")
     out.push(excerpt(source, "/// Moves the ball.", "@derive(bloodot.Method)"))
     out.push("\nA derived method can be called from GDScript:\n\n")

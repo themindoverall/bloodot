@@ -1,33 +1,49 @@
 namespace bloodot_cli.gen
 
-priv fn spring_names() -> Vec<str> {
-    [
+/// Definitions as `blood map` lists them: a path, then its signature if the test needs one.
+priv fn defs(entries: [str]) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for e in entries {
+        let parts = e.split(" | ")
+        out.push(Named { name: parts[0].clone(), sig: if parts.len() > 1u64 { parts[1].clone() } else { "" } })
+    }
+    out
+}
+
+priv fn spring() -> Vec<Named> {
+    defs([
         "game.spring.Spring", "game.spring.Class_for_Spring", "game.spring.Signals_for_Events",
-        "game.spring.Spring.ready", "game.spring.Spring.physics_process", "game.spring.Spring.present_physics",
-        "game.spring.Spring.push", "game.spring.Spring.push_spec", "game.spring.Spring.push_invoke",
+        "game.spring.Spring.ready | pub fn Spring.ready(mut s: Spring, me: bloodot.Me<gd.Node2D, Events>)",
+        "game.spring.Spring.physics_process | pub fn Spring.physics_process(mut s: Spring, delta: f64) -> Frame",
+        "game.spring.Spring.present_physics | pub fn Spring.present_physics(me: bloodot.Me<gd.Node2D, Events>, f: Frame)",
+        "game.spring.Spring.push | pub fn Spring.push(mut s: Spring, by: f64)",
+        "game.spring.Spring.push_spec", "game.spring.Spring.push_invoke",
+        "game.spring.Spring.stop | pub fn Spring.stop(mut s: Spring, me: bloodot.Me<gd.Node2D, Events>)",
+        "game.spring.Spring.stop_spec", "game.spring.Spring.stop_invoke",
         "game.spring.Spring.hand_invoke", "game.spring.Spring.helper",
-    ]
+    ])
 }
 
 test "discover finds a class with its hooks, signals and derived methods" {
-    let classes = discover("game", spring_names())?
+    let classes = discover("game", spring())?
     assert classes.len() == 1
     assert classes[0].path == "game.spring.Spring"
     assert classes[0].signals == Option.Some("game.spring.Events")
     assert classes[0].hooks == ["ready", "physics_process", "present_physics"]
     // `hand_invoke` has no `hand_spec`: it is the author's own function.
-    assert classes[0].methods == ["push"]
+    assert classes[0].methods == [Exposed { name: "push", takes_me: false }, Exposed { name: "stop", takes_me: true }]
+    assert classes[0].handle == "gd.Node2D"
 }
 
 test "discover does not depend on the order of names" {
-    let names = spring_names()
+    let names = spring()
     names.reverse()
-    assert discover("game", names)? == discover("game", spring_names())?
+    assert discover("game", names)? == discover("game", spring())?
 }
 
 priv fn refusal(names: [str]) -> str {
     try {
-        let _ = discover("game", names)?
+        let _ = discover("game", defs(names))?
         "accepted"
     } catch { e => e.code() }
 }
@@ -40,8 +56,26 @@ test "discover refuses packages the glue cannot represent" {
     assert refusal(["game.a.Class_for_A", "game.a.A.present"]) == "present_without_tick"
 }
 
+test "discover refuses functions that would get the wrong node" {
+    assert refusal(["game.a.Class_for_A", "game.a.A.ready | pub fn A.ready(mut s: A)"]) == "hook_without_me"
+    assert refusal(["game.a.Class_for_A", "game.a.A.ready | pub fn A.ready(mut s: A, me: bloodot.Me<Node2D, S>)"]) == "bad_handle"
+    assert refusal([
+        "game.a.Class_for_A", "game.a.A.ready | pub fn A.ready(mut s: A, me: bloodot.Me<gd.Node2D, S>)",
+        "game.a.A.exit_tree | pub fn A.exit_tree(mut s: A, me: bloodot.Me<gd.Node, S>)",
+    ]) == "mixed_handles"
+}
+
+test "glue hands each function a typed node and checks it against the class's base" {
+    let source = render("glue", discover("game", spring())?, .None)
+    assert source.contains("require_base(game.spring.Spring.class_spec(), gd.class_name<gd.Node2D>())")
+    assert source.contains("me: bloodot.Me<gd.Node2D, game.spring.Events>")
+    assert source.contains("Spring.push_invoke(mut s, args)") && source.contains("Spring.stop_invoke(mut s, me, args)")
+    // A class whose functions never touch the engine gets no node.
+    assert !render("glue", discover("game", defs(["game.a.Class_for_A"]))?, .None).contains("bloodot.Me")
+}
+
 test "a presented tick commits state before the engine sees the frame" {
-    let source = render("glue", discover("game", spring_names())?, .None)
+    let source = render("glue", discover("game", spring())?, .None)
     let tick = source.find("Spring.physics_process(mut s, delta)")?
     let commit = source.find_from("put(handle, move s)", tick)?
     let show = source.find("Spring.present_physics(")?
@@ -49,7 +83,7 @@ test "a presented tick commits state before the engine sees the frame" {
 }
 
 test "a class without signals or methods still renders" {
-    let source = render("glue", discover("game", ["game.a.Class_for_A"])?, .None)
+    let source = render("glue", discover("game", defs(["game.a.Class_for_A"]))?, .None)
     assert source.contains("game.a.A.class_spec()")
     assert source.contains("        [],\n    )\n")
 }
@@ -60,7 +94,7 @@ test "package_name is the last folder" {
 }
 
 test "only dev glue holds the bridge" {
-    let classes = discover("game", ["game.a.Class_for_A", "game.a.Json_for_A", "game.b.Class_for_B"])?
+    let classes = discover("game", defs(["game.a.Class_for_A", "game.a.Json_for_A", "game.b.Class_for_B"]))?
     assert classes[0].json && !classes[1].json
     let release = render("glue", classes, .None)
     assert !release.contains("bridge") && !release.contains("state")

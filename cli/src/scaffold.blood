@@ -30,10 +30,10 @@ priv fn manifest(c: bloodot_cli.config.Config) -> str {
     out
 }
 
-pub const WORKSPACE: str = r#"// glue/ and .bloodot/runtime/ are written by `bloodot sync`. Blood cannot load this workspace
+pub const WORKSPACE: str = r#"// glue/ and the folders in .bloodot/ are written by `bloodot sync`. Blood cannot load this workspace
 // without them, so on a fresh clone run that first.
 Workspace {
-    members: ["sim", "game", "glue", ".bloodot/runtime"]
+    members: ["sim", "game", "glue", ".bloodot/runtime", ".bloodot/gd"]
 }
 "#
 
@@ -95,6 +95,7 @@ Package {
     version: "0.1.0"
     deps: [
         Dep { name: "bloodot" }
+        Dep { name: "gd" }
         Dep { name: "sim" }
     ]
 }
@@ -130,9 +131,9 @@ pub struct Frame {
 pub const LEFT: f64 = 32.0
 pub const RIGHT: f64 = 1120.0
 
-pub fn Ball.ready(mut s: Ball, me: bloodot.Me<bloodot.Node2D, Signals>) needs { bloodot.Scene } {
-    s.start_at(me.node().position())
-    if !bloodot.Scene.is_editor_hint() { bloodot.Scene.print("[Ball] ready") }
+pub fn Ball.ready(mut s: Ball, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    s.start_at(me.node().get_position())
+    if !gd.Engine.singleton().is_editor_hint() { bloodot.Scene.print("[Ball] ready") }
 }
 
 pub fn Ball.start_at(mut s: Ball, at: bloodot.Vector2) {
@@ -151,7 +152,7 @@ pub fn Ball.process(mut s: Ball, delta: f64) -> Frame {
 }
 
 /// Shows what `process` returned.
-pub fn Ball.present(me: bloodot.Me<bloodot.Node2D, Signals>, frame: Frame) needs { bloodot.Scene } {
+pub fn Ball.present(me: bloodot.Me<gd.Node2D, Signals>, frame: Frame) needs { bloodot.Scene, gd.Godot } {
     me.node().set_position(frame.position)
     if frame.bounced is .Some(count) { me.emit(.Bounced { count }) }
 }
