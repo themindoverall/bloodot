@@ -15,6 +15,21 @@ func _physics_process(_delta: float) -> void:
 func _process(_delta: float) -> void:
 	process_calls += 1
 
+var input: Array[String] = []
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		input.append("%s %s" % [event.as_text_keycode(), event.pressed])
+	elif event is InputEventMouseButton:
+		input.append("button %d %s %s" % [event.button_index, event.pressed, event.position])
+	elif event is InputEventMouseMotion:
+		input.append("move %s" % event.position)
+
+func take_input() -> Array[String]:
+	var taken := input
+	input = []
+	return taken
+
 func echo(value: Variant) -> Variant:
 	return value
 

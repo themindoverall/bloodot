@@ -62,6 +62,7 @@ priv fn session(mut t: Tally, dev: str) needs {
         t.equal(refusal(mut g.client, "state.get", "{\"path\":\"/root/Main/Probe\"}"), "state_not_supported", "a class without std.Json says so")
         t.equal(refusal(mut g.client, "state.get", "{\"path\":\"/root/Main\"}"), "not_blood_node", "a GDScript node has no Blood state")
 
+        input(mut t, mut g.client)?
         events(mut t, mut g.client)?
 
         let shot = g.client.snapshot()?
@@ -78,6 +79,23 @@ priv fn session(mut t: Tally, dev: str) needs {
         t.expect(!(std.sys.Fs.exists(g.socket) ?? true), "the socket is removed on exit")
         t.expect(!g.log().contains("BloodotBridge"), "the bridge leaves nothing behind for Godot to complain about")
     }?
+}
+
+/// The scene notes the input it gets.
+priv fn input(mut t: Tally, mut c: bloodot_client.Client) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { bloodot_client.BridgeError } {
+    c.key("Space", true)?
+    c.key("Space", false)?
+    t.equal(c.call(MAIN, "take_input", [])?.encode(), "[\"Space true\",\"Space false\"]", "input.key presses and releases a key")
+    c.click("right", 30.5, 40.0)?
+    c.pointer(7.0, 8.0, .None, false)?
+    t.equal(
+        c.call(MAIN, "take_input", [])?.encode(), "[\"button 2 true (30.5, 40.0)\",\"button 2 false (30.5, 40.0)\",\"move (7.0, 8.0)\"]",
+        "input.pointer clicks and moves",
+    )
+    t.equal(refusal(mut c, "input.key", "{\"key\":\"Nonsense\",\"pressed\":true}"), "no_key", "an unknown key is an error")
+    t.equal(refusal(mut c, "input.pointer", "{\"x\":1,\"y\":1,\"button\":\"nose\"}"), "invalid_params", "an unknown button is an error")
 }
 
 priv fn events(mut t: Tally, mut c: bloodot_client.Client) needs {
@@ -288,6 +306,10 @@ priv fn interactive(mut t: Tally, dev: str) needs {
         t.equal(after.0 - now.0, frames.physics_ticks.to_i64(), "and reports the ticks that really ran")
         std.sys.Clock.sleep(std.time.millis(50))
         t.equal(calls(mut g.client)?, after, "the game stays held after a step")
+        let _ = g.client.call(MAIN, "take_input", [])?
+        g.client.key("R", true)?
+        t.equal(g.client.call(MAIN, "take_input", [])?.encode(), "[\"R true\"]", "a held game still gets input")
+        t.equal(calls(mut g.client)?, after, "and stays held")
         g.client.resume()?
         t.expect(moves_on(mut g.client, after)?, "time.resume lets it run")
 

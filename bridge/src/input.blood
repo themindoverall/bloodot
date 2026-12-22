@@ -1,0 +1,63 @@
+/// `input.*`: keys and the mouse, sent through Godot's own `Input` as if a person had used them.
+namespace bloodot_bridge
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct KeyParams { key: str, pressed: bool }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PointerParams {
+    x: f64
+    y: f64
+    /// `left`, `right` or `middle`; without one the pointer only moves.
+    button: Option<str> = .None
+    pressed: bool = false
+}
+
+priv const BUTTON_NAMES: [str; 3] = ["left", "right", "middle"]
+
+pub fn input_event(method: str, params: Option<str>) -> GodotValue needs { Native } fails { jsonrpc.RpcError } {
+    if method == "input.key" { key_event(params)? } else { pointer_event(params)? }
+}
+
+/// `key` is Godot's name for it, such as `Space`, `R` or `Escape`.
+priv fn key_event(params: Option<str>) -> GodotValue needs { Native } fails { jsonrpc.RpcError } {
+    let p: KeyParams = params_of(params)?
+    let code = singleton("OS").ask("find_keycode_from_string", [text_value(p.key)])
+    if code.as_int() == 0 { fail failure("no_key", "Godot knows no key `${p.key}`") }
+    let event = new_event("InputEventKey")
+    let _ = event.ask("set_keycode", [code])
+    let _ = event.ask("set_physical_keycode", [code])
+    let _ = event.ask("set_pressed", [bool_value(p.pressed)])
+    event
+}
+
+/// The position is in the window's pixels.
+priv fn pointer_event(params: Option<str>) -> GodotValue needs { Native } fails { jsonrpc.RpcError } {
+    let p: PointerParams = params_of(params)?
+    let at = vector2(p.x, p.y)
+    let event = if p.button is .Some(name) {
+        let index = 0
+        for i in 0..BUTTON_NAMES.len() { if BUTTON_NAMES[i] == name { index = i.to_i64() + 1 } }
+        if index == 0 { fail jsonrpc.RpcError.invalid_params("`button` is \"left\", \"right\" or \"middle\"") }
+        let event = new_event("InputEventMouseButton")
+        let _ = event.ask("set_button_index", [int_value(index)])
+        let _ = event.ask("set_pressed", [bool_value(p.pressed)])
+        event
+    } else {
+        new_event("InputEventMouseMotion")
+    }
+    let _ = event.ask("set_position", [at])
+    let _ = event.ask("set_global_position", [at])
+    event
+}
+
+priv fn new_event(class: str) -> GodotValue needs { Native } { singleton("ClassDB").ask("instantiate", [text_value(class)]) }
+
+/// Godot keeps events until the next frame, so this asks for them to be handled now.
+pub fn deliver(event: GodotValue) needs { Native } {
+    let input = singleton("Input")
+    let _ = input.ask("parse_input_event", [event])
+    let _ = input.ask("flush_buffered_events", [])
+}

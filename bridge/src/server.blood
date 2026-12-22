@@ -525,6 +525,7 @@ priv fn run(mut s: Server, request: jsonrpc.Request) -> Option<str> needs { Nati
         "scene.properties" => .Some(scene_properties_reply(params)?),
         "scene.set" => .Some(scene_set_reply(params)?),
         "scene.call" => .Some(scene_call_reply(params)?),
+        "input.key" | "input.pointer" => .Some(input_reply(mut s, request.method, params)?),
         "state.get" => .Some(state_get_reply(params)?),
         "state.snapshot" => {
             let _: NoParams = params_of(params)?
@@ -549,6 +550,18 @@ priv fn run(mut s: Server, request: jsonrpc.Request) -> Option<str> needs { Nati
         },
         _ => fail jsonrpc.RpcError.method_not_found_name(request.method),
     }
+}
+
+/// Nodes of a paused tree get no input, so a game that a step holds is let go for the event.
+priv fn input_reply(mut s: Server, method: str, params: Option<str>) -> str needs { Native } fails { jsonrpc.RpcError } {
+    let event = input_event(method, params)?
+    let held = s.held
+    release(mut s)
+    let before = Native.trap_count()
+    deliver(event)
+    if held { hold(mut s) }
+    refuse_trap(before)?
+    "{}"
 }
 
 priv fn hello(s: Server) -> str needs { Native } {

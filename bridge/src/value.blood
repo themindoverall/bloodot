@@ -14,6 +14,7 @@ const TYPE_BOOL: i32 = 1i32
 const TYPE_INT: i32 = 2i32
 const TYPE_FLOAT: i32 = 3i32
 const TYPE_STRING: i32 = 4i32
+const TYPE_VECTOR2: i32 = 5i32
 const TYPE_STRING_NAME: i32 = 21i32
 const TYPE_NODE_PATH: i32 = 22i32
 const TYPE_OBJECT: i32 = 24i32
@@ -51,6 +52,9 @@ pub fn nil() -> GodotValue needs { Native } { GodotValue { id: Native.new_nil() 
 pub fn bool_value(v: bool) -> GodotValue needs { Native } { GodotValue { id: Native.new_bool(if v { 1u8 } else { 0u8 }) } }
 pub fn int_value(v: i64) -> GodotValue needs { Native } { GodotValue { id: Native.new_int(v) } }
 pub fn text_value(v: str) -> GodotValue needs { Native } { GodotValue { id: Native.new_str(v) } }
+pub fn vector2(x: f64, y: f64) -> GodotValue needs { Native } {
+    GodotValue { id: Native.construct(TYPE_VECTOR2, [Native.new_float(x), Native.new_float(y)]) }
+}
 pub fn singleton(name: str) -> GodotValue needs { Native } { GodotValue { id: Native.singleton(name) } }
 
 pub fn GodotValue.type_of(v: GodotValue) -> i32 needs { Native } { Native.type_of(v.id) }

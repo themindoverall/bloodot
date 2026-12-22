@@ -138,6 +138,10 @@ priv struct CallParams { path: str, method: str, args: Vec<std.json.Value> }
 @derive(std.Json)
 priv struct StepParams { count: u64 }
 @derive(std.Json)
+priv struct KeyParams { key: str, pressed: bool }
+@derive(std.Json)
+priv struct PointerParams { x: f64, y: f64, button: Option<str>, pressed: bool }
+@derive(std.Json)
 priv struct RestoreParams { snapshot: Snapshot }
 @derive(std.Json)
 priv struct EventsParams { since: u64, kinds: Vec<str> }
@@ -217,6 +221,23 @@ pub fn Client.set(mut c: Client, path: str, name: str, value: std.json.Value) ->
 pub fn Client.call(mut c: Client, path: str, method: str, args: [std.json.Value]) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
     let r: ValueReply = c.request("scene.call", CallParams { path: path.clone(), method: method.clone(), args: args.to_vec() })?
     r.value
+}
+
+/// Presses or releases a key, by Godot's name for it: `Space`, `R`, `Escape`. The game has handled
+/// it when this returns.
+pub fn Client.key(mut c: Client, key: str, pressed: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let _: Nothing = c.request("input.key", KeyParams { key: key.clone(), pressed })?
+}
+
+/// Presses and releases a mouse button at a point of the window: `left`, `right` or `middle`.
+pub fn Client.click(mut c: Client, button: str, x: f64, y: f64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    c.pointer(x, y, .Some(button.clone()), true)?
+    c.pointer(x, y, .Some(button.clone()), false)?
+}
+
+/// Moves the mouse to a point of the window, or presses or releases `button` there.
+pub fn Client.pointer(mut c: Client, x: f64, y: f64, button: Option<str>, pressed: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    let _: Nothing = c.request("input.pointer", PointerParams { x, y, button: button.clone(), pressed })?
 }
 
 /// The private state of a Blood node, decoded as `T`: the class's own struct, or part of it.
