@@ -49,6 +49,21 @@ pub enum Args {
         @cli.Command(positional: true)
         godot_args: Vec<str>,
     },
+    /// Build the game with the dev bridge, then run every test, also those that play the game.
+    Test {
+        /// Only tests whose name holds this text.
+        @cli.Command(short: "k")
+        filter: Option<str>,
+        /// Print one JSON object.
+        json: bool,
+    },
+    /// Run the game, and restart it with its state after each edit. Ends with the game or Ctrl-C.
+    Dev {
+        /// The scene to start, instead of the main one.
+        scene: Option<str>,
+        /// Run without a window.
+        headless: bool,
+    },
     /// Look for the tools bloodot needs, and say what a missing one blocks.
     Doctor {
         /// Print one JSON object.
@@ -111,7 +126,10 @@ pub fn refuse_usage(move u: cli.Usage, json: bool) -> u8 needs { std.sys.Stdio }
     code
 }
 
-pub fn dispatch(args: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn dispatch(args: Args) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Signals
+} {
     match args {
         .New { path, json } => {
             let report = Report { verb: "new" }
@@ -144,6 +162,18 @@ pub fn dispatch(args: Args) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
             }
             let exit = report.finish(try run_in(".", options, !json, mut report))
             report.print(json, true, "")
+            exit
+        },
+        .Test { filter, json } => {
+            let report = Report { verb: "test" }
+            let exit = report.finish(try test_in(".", filter ?? "", mut report))
+            report.print(json, false, "ok: ${report.tests.len()} tests")
+            exit
+        },
+        .Dev { scene, headless } => {
+            let report = Report { verb: "dev" }
+            let exit = report.finish(try dev_in(".", scene ?? "", headless))
+            report.print(false, false, "")
             exit
         },
         .Doctor { json } => {

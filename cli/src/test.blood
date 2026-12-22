@@ -1,0 +1,152 @@
+/// `bloodot test`: a dev build, then `blood test` with word of where that build is.
+namespace bloodot_cli
+
+/// What a run keeps after it: the output of each game whose test failed.
+pub const TEST_LOGS: str = ".bloodot/test"
+
+/// [[test]] for the project around the folder `start`.
+pub fn test_in(start: str, filter: str, mut report: Report) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random
+} fails { Failure } {
+    test_project(open_project(start)?, filter, mut report)?
+}
+
+pub fn test_project(p: Project, filter: str, mut report: Report) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random
+} fails { Failure } {
+    let build = dev_build(p, mut report)?
+    let run = make_run_folder()?
+    let o = try { run_tests(p, build, run, filter)? } catch {
+        Failure { exit, diagnostics } => {
+            clean_up(p, run) ?? ()
+            fail Failure { exit, diagnostics }
+        },
+    }
+    clean_up(p, run)?
+
+    let logs = p.at(TEST_LOGS)
+    let problems = try { read_tests(o.stdout, p.root, mut report.tests)? } catch {
+        _ => fail failure(EXIT_TOOLCHAIN, "blood_test_format", "`blood test` printed no JSON this bloodot understands: ${both(o)}", "use the Blood version in `bloodot.lock`"),
+    }
+    for d in mut problems { d.message = d.message.replace(run, logs) }
+    if problems.len() > 0u64 {
+        let exit = if filter != "" && report.tests.len() == 0u64 { EXIT_USAGE } else { EXIT_FAILED }
+        fail Failure { exit, diagnostics: problems }
+    }
+    EXIT_OK
+}
+
+/// A private folder for sockets and logs. A socket's path must be short, so it is not in the project.
+priv fn make_run_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Failure } {
+    let base = bloodot_client.runtime_folder()
+    let run = try { "${base}/bloodot-${bloodot_client.random_hex()?[0u64..8u64]}" } catch {
+        bloodot_client.BridgeError { message, .. } => fail failure(EXIT_FAILED, "io_error", message, ""),
+    }
+    try { std.sys.Fs.create_dir_mode(run, 448u32)? } catch { std.sys.IoError { .. } => fail cannot("write", run) }
+    run
+}
+
+priv fn run_tests(p: Project, build: DevBuild, run: str, filter: str) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Failure } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["--json", "test"]
+    if filter != "" {
+        cmd.args.push("-k")
+        cmd.args.push(filter.clone())
+    }
+    cmd.cwd = p.root.clone()
+    cmd.timeout_ns = 1800u64 * SECOND
+    cmd.env = .Some(bloodot_client.environment([
+        (bloodot_client.TEST_PROJECT, build.project.clone()),
+        (bloodot_client.TEST_BUILD, build.hash.clone()),
+        (bloodot_client.TEST_RUN, run.clone()),
+        // A verdict depends on scenes and on Godot, which Blood does not know of.
+        ("BLOOD_NO_VERDICT_CACHE", "1"),
+    ]))
+    try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { kind, .. } => fail not_started("blood", kind) }
+}
+
+/// Ends games whose test was stopped, keeps the logs, and removes the run's folder.
+priv fn clean_up(p: Project, run: str) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let logs = own_folder(p.root, TEST_LOGS)?
+    try {
+        std.sys.Fs.remove_tree(logs)?
+        std.sys.Fs.make_dir_all(logs)?
+        for e in std.sys.Fs.list(run)? {
+            let path = "${run}/${e.name}"
+            if e.name.ends_with(".log") { std.sys.Fs.write("${logs}/${e.name}", std.sys.Fs.read(path)?)? } else { stop_game(path, p.at(DEV_PROJECT)) }
+        }
+        std.sys.Fs.remove_tree(run)?
+    } catch { std.sys.IoError { .. } => fail cannot("write", TEST_LOGS) }
+}
+
+/// Kills the game that owns the private folder `folder`, if it is still there. The process id
+/// could belong to another program by now, so its command line must name this project.
+priv fn stop_game(folder: str, project: str) needs { std.sys.Fs, std.sys.Process } {
+    try {
+        let pid = std.num.parse_u64(std.sys.Fs.read_text("${folder}/${bloodot_client.PID_FILE}")?.trim())?
+        let command = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${pid}/cmdline")?)
+        if pid > 1u64 && command.contains(project) { std.sys.Process.kill(pid, std.sys.SIGKILL)? }
+    } catch { _ => () }
+}
+
+/// The part of `blood --json test` this reads.
+@derive(std.Json)
+priv struct TestAnswer {
+    choices: Vec<Choice>
+    refusals: Vec<Refusal>
+}
+@derive(std.Json)
+priv struct Refusal { name: str, why: str }
+@derive(std.Json)
+priv struct Choice { name: str, refusal: str, observation: Option<Observation> }
+@derive(std.Json)
+priv struct Observation { stop: str, detail: str }
+
+/// Adds each test to `tests`, and returns what went wrong.
+pub fn read_tests(json: str, root: str, mut tests: Vec<TestResult>) -> Vec<Diagnostic> fails { std.json.Bad } {
+    let answer: TestAnswer = std.json.decode(json.trim())?
+    let problems: Vec<Diagnostic> = []
+    for c in answer.choices {
+        // Blood repeats this one among the refusals.
+        if c.refusal != "" {
+            tests.push(TestResult { name: c.name.clone(), status: "refused" })
+            continue
+        }
+        let .Some(seen) = c.observation else { continue }
+        if seen.stop == "Complete" {
+            tests.push(TestResult { name: c.name.clone(), status: "passed" })
+            continue
+        }
+        tests.push(TestResult { name: c.name.clone(), status: "failed" })
+        problems.push(test_diagnostic(c.name, seen.detail.trim(), root))
+    }
+    for r in answer.refusals {
+        if r.why == "no matching tests" {
+            problems.push(diagnostic("no_tests", "no test matches", "`blood test --list` names them all"))
+        } else {
+            problems.push(blood_diagnostic(r.why))
+        }
+    }
+    problems
+}
+
+/// A failed test, placed at the assertion or trap that ended it.
+priv fn test_diagnostic(name: str, detail: str, root: str) -> Diagnostic {
+    let d = diagnostic("test_failed", "${name}\n${detail.replace("${root}/", "")}", "")
+    for line in detail.lines() {
+        let at: Option<str> = if line.starts_with("blood failure: assert") {
+            match last_after(line, " (") { .Some(t) => .Some(t.replace(")", "")), .None => .None }
+        } else if line.starts_with("blood trap: ") {
+            last_after(before(line, ": index ") ?? line, " at ")
+        } else { .None }
+        let .Some(text) = at else { continue }
+        let parts = text.split(":")
+        if parts.len() < 2u64 { continue }
+        let number: Option<u64> = try { .Some(std.num.parse_u64(parts[1])?) } catch { _ => .None }
+        // A check inside a library, such as `play`'s own, says nothing about the test's lines.
+        if number.is_none() || parts[0].starts_with("std/") || parts[0].starts_with(".bloodot/") { continue }
+        d.path = .Some(parts[0].clone())
+        d.line = number
+    }
+    d
+}

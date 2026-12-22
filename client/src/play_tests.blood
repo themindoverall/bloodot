@@ -1,0 +1,10 @@
+namespace bloodot_client
+
+test "a game's output shows its traps and what it left behind" {
+    let clean = "Godot Engine v4.8\n[Ball] ready\n"
+    assert trap(clean).is_none() && leak(clean).is_none()
+    assert trap("x\nERROR: bloodot_trap: Blood trapped in Ball.ready\n  at: y") == Option.Some("Blood trapped in Ball.ready")
+    let verbose = "WARNING: 2 ObjectDB instances were leaked at exit.\nLeaked instance: Node:1 - Node path: \nLeaked instance: Timer:2 - Node path: \n"
+    assert leak(verbose) == Option.Some("still alive when the game ended: Node:1 - Node path:, Timer:2 - Node path:")
+    assert leak("WARNING: 1 ObjectDB instance was leaked at exit").is_some()
+}

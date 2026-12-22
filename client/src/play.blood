@@ -1,0 +1,154 @@
+/// Tests that play the real game. `bloodot test` builds it and tells the tests where it is.
+///
+///     @tag("godot")
+///     test "the ball bounces" {
+///         provide { std.sys.Host } {
+///             bloodot_client.play { mut game =>
+///                 let _ = game.client.step_ticks(60u64)?
+///                 let ball: game.ball.Ball = game.client.state("/root/Main/Ball")?
+///                 assert ball.mover.bounces == 1
+///             }?
+///         }
+///     }
+namespace bloodot_client
+
+/// How `bloodot test` tells its tests about the build. All three are set, or none.
+pub const TEST_PROJECT: str = "BLOODOT_TEST_PROJECT"
+pub const TEST_BUILD: str = "BLOODOT_TEST_BUILD"
+/// A folder for this run's sockets and logs.
+pub const TEST_RUN: str = "BLOODOT_TEST_RUN"
+
+/// Lines of the game's output shown with a failure.
+const TAIL: u64 = 12u64
+const EXIT_NS: u64 = 10_000_000_000u64
+
+pub struct Play {
+    /// The scene to start, as `res://..`; empty for the main one.
+    pub scene: str = ""
+    /// Of the project, `physics/common/physics_ticks_per_second`.
+    pub ticks_per_second: u64 = 60u64
+    /// Pass even if Blood code trapped.
+    pub allow_traps: bool = false
+    /// Pass even if objects were left over when the game ended.
+    pub allow_leaks: bool = false
+}
+
+/// Starts the game's main scene without a window, for `body` to step and look at. Each call has a
+/// game of its own, with an empty `user://`. After `body` the game must end by itself, without a
+/// trap and without objects that nobody freed.
+pub fn play(body: |mut Game| -> () from { body } fails E) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Stdio, std.r#test.Asserts
+} fails { E } { play_with(Play {}, body)? }
+
+pub fn play_with(options: Play, body: |mut Game| -> () from { body } fails E) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Stdio, std.r#test.Asserts
+} fails { E } {
+    let started: Result<Game, BridgeError> = try open(options)
+    let game = match move started {
+        .Ok(game) => game,
+        .Err(e) => return refuse("${e.code}: ${e.message}"),
+    }
+    // A failed `assert` leaves the process at once and runs no `defer`. The game then ends itself,
+    // because its only client is gone.
+    defer Game.end(move game)
+    errdefer explain(game)
+    body(mut game)?
+    let problem = finish(mut game, options)
+    if problem != "" {
+        explain(game)
+        refuse(problem)
+    }
+    remove(game.log)
+}
+
+/// Starts the game `bloodot test` built.
+priv fn open(options: Play) -> Game needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} fails { BridgeError } {
+    let project = std.sys.Env.var(TEST_PROJECT) ?? ""
+    let build = std.sys.Env.var(TEST_BUILD) ?? ""
+    let run = std.sys.Env.var(TEST_RUN) ?? ""
+    if project == "" || build == "" || run == "" {
+        fail BridgeError { code: "no_build", message: "this test plays the game; run it with `bloodot test`, which builds the game first" }
+    }
+    let game = Game.start(launch(options, project, run)?)?
+    // Shown only when the test fails.
+    std.sys.Stdio.eprintln("game log: ${game.log}")
+    if check_build(game.client.hello, build) is .Some(e) {
+        Game.end(move game)
+        fail e
+    }
+    game
+}
+
+/// Fails the test. The report cuts a long assertion short, so the whole text is printed first.
+priv fn refuse(problem: str) needs { std.sys.Stdio, std.r#test.Asserts } {
+    std.sys.Stdio.eprintln(problem)
+    std.r#test.fail_msg(problem.lines()[0])
+}
+
+/// Prints what is known about a failure in the test's body.
+priv fn explain(game: Game) needs { std.sys.Fs, std.sys.Stdio } {
+    let said = game.log()
+    if said != "" { std.sys.Stdio.eprintln("the game's last lines:\n${tail(said, TAIL)}") }
+    if game.client.last_error != "" { std.sys.Stdio.eprintln("the latest failed call: ${game.client.last_error}") }
+}
+
+priv fn launch(options: Play, project: str, run: str) -> Launch needs { std.sys.Random } fails { BridgeError } {
+    let name = random_hex()?[0u64..12u64].clone()
+    Launch {
+        project: project.clone(), scene: options.scene.clone(), ticks_per_second: options.ticks_per_second,
+        // Godot names the objects that leak only when it is verbose.
+        args: ["--headless", "--verbose"],
+        once: true, base: run.clone(), log: "${run}/${name}.log",
+        env: [("XDG_DATA_HOME", "${run}/${name}.data")],
+    }
+}
+
+/// Why the game that answered is not the one `bloodot test` built.
+pub fn check_build(hello: Hello, want: str) -> Option<BridgeError> {
+    if hello.build_hash == want { return .None }
+    .Some(BridgeError { code: "stale_build", message: "the game is build ${hello.build_hash}, but `bloodot test` built ${want}" })
+}
+
+/// Lets the game quit, then reads in its output what it left behind.
+priv fn finish(mut game: Game, options: Play) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    // The test may have made the game quit already.
+    try { game.client.quit(0u8)? } catch { BridgeError { .. } => () }
+    let exit = try { game.wait(EXIT_NS)? } catch { BridgeError { code, message } => return "${code}: ${message}" }
+    let log = game.log()
+    if !options.allow_traps { if trap(log) is .Some(t) { return "blood_trap: ${t}" } }
+    if exit != (std.sys.Exit.Code { code: 0u8 }) { return "game_failed: the game ended with ${exit}" }
+    if !options.allow_leaks { if leak(log) is .Some(l) { return "leak: ${l}" } }
+    ""
+}
+
+/// The first trap in a game's output.
+pub fn trap(log: str) -> Option<str> {
+    for line in log.lines() {
+        let at = try { line.find("bloodot_trap: ")? } catch { std.NotFound => continue }
+        return .Some(line[at + 14u64..line.len()].clone())
+    }
+    .None
+}
+
+/// The objects Godot found alive when it ended, from its output with `--verbose`.
+pub fn leak(log: str) -> Option<str> {
+    let found: Vec<str> = []
+    let any = false
+    for line in log.lines() {
+        if line.starts_with("Leaked instance: ") { found.push(line[17u64..line.len()].trim().clone()) }
+        if line.contains("ObjectDB instance") && line.contains("leaked at exit") { any = true }
+    }
+    if found.len() == 0u64 { return if any { .Some("objects were still alive when the game ended") } else { .None } }
+    let more = if found.len() > 5u64 { ", and ${found.len() - 5u64} more" } else { "" }
+    .Some("still alive when the game ended: ${std.text.join([f.clone() for f in found[0u64..std.num.min<u64>(5u64, found.len())]], ", ")}${more}")
+}
+
+priv fn tail(text: str, count: u64) -> str {
+    let lines = text.lines()
+    let from = if lines.len() > count { lines.len() - count } else { 0u64 }
+    std.text.join([l.clone() for l in lines[from..lines.len()]], "\n")
+}

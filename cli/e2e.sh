@@ -2,6 +2,7 @@
 # Scaffolds a project outside this repository with the built `bloodot`, builds it and runs it
 # headless in Godot. Then breaks copies of it, one way each, and checks what bloodot reports.
 # Usage: cli/e2e.sh [path to bloodot]; needs blood, clang, godot, git and python3.
+# `cli/e2e.sh PATH CASE..` runs only those cases, after the first one.
 set -euo pipefail
 bloodot="$(realpath "${1:-$(dirname "${BASH_SOURCE[0]}")/../.bloodot/bloodot}")"
 work="$(mktemp -d "${TMPDIR:-/tmp}/bloodot-e2e.XXXXXX")"
@@ -32,8 +33,8 @@ scaffolds_and_runs() {
     ! grep -RIn --include=package.blood 'ffi:' sim game || die "game packages set ffi"
     expect 0 'r["changed"] == []' sync
     expect 0 'r["classes"] == ["game.ball.Ball"]' check
-    timeout 60 blood test > test.txt 2>&1 || die "the scaffold's own tests: $(cat test.txt)"
-    rm test.txt stderr.txt
+    expect 0 '[t["status"] for t in r["tests"]] == ["passed"] * 3' test
+    rm stderr.txt
     git init -q . && git add -A
     git -c user.name=e2e -c user.email=e2e@example.invalid commit -qm scaffold
     [[ -z "$(git ls-files glue godot/_gen .bloodot .blood godot/.godot)" ]] || die "generated files are committed"
@@ -77,7 +78,7 @@ compile_error() {
     expect 1 'any(d["path"] == "game/src/ball.blood" and d["line"] for d in r["diagnostics"])' check
     expect 1 'r["artifact"] is None and any(c.startswith("blood:") for c in codes)' build
     echo 'pub fn oops( {' >> game/src/ball.blood
-    expect 1 'codes[0] == "blood:syntax_error" and all(d["path"].startswith("game/") for d in r["diagnostics"])' check
+    expect 1 'codes[0] == "blood:syntax_error" and all(d["path"].startswith(("game/", "tests/")) for d in r["diagnostics"])' check
 }
 
 missing_godot() {
@@ -123,15 +124,189 @@ user_edits_survive() {
 
 linked_runtime() {
     fresh linked_runtime
-    mv .bloodot/runtime "$work/linked" && ln -s "$work/linked" .bloodot/runtime
+    mv .bloodot/bloodot "$work/linked" && ln -s "$work/linked" .bloodot/bloodot
     touch "$work/linked/mine.txt"
     expect 2 'codes == ["runtime_is_link"]' sync
     [[ -e "$work/linked/mine.txt" ]] || die "sync deleted a file through a link"
 }
 
+# Succeeds once no process has this folder on its command line.
+no_game_left() {
+    for _ in {1..50}; do pgrep -f "path $PWD/" > /dev/null || return 0; sleep 0.1; done
+    die "a game still runs: $(pgrep -af "path $PWD/")"
+}
+
+failing_game_tests() {
+    fresh failing_game_tests
+    # An image inside a linked folder has to be imported for the dev project too.
+    mkdir godot/art
+    base64 -d > godot/art/dot.png <<< iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+    cat >> game/src/ball.blood <<'BLOOD'
+
+@derive(bloodot.Method)
+pub fn Ball.trap(s: Ball) -> i64 {
+    let none: Vec<i64> = []
+    none[s.mover.bounces.to_u64() + 7u64]
+}
+
+@derive(bloodot.Method)
+pub fn Ball.hang(s: Ball) -> i64 {
+    let n = s.mover.bounces
+    while n >= 0 { n = (n + 1) % 1000 }
+    n
+}
+BLOOD
+    cat > tests/src/more_tests.blood <<'BLOOD'
+namespace tests.more
+
+const BALL: str = "/root/Main/Ball"
+const LOADER: str = "/root/Main/Loader"
+
+test "assertion" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let ticks = g.client.step_ticks(3u64)?.physics_ticks
+            assert ticks == 4u64
+        }?
+    }
+}
+
+test "missing node" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let _: game.ball.Ball = g.client.state("/root/Main/Bat")?
+        }?
+    }
+}
+
+test "trapped" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let _ = try { g.client.call(BALL, "trap", [])? } catch { bloodot_client.BridgeError { .. } => std.json.Value.Null }
+        }
+    }
+}
+
+test "leaked" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g => let _ = g.client.call(LOADER, "leak", [])? }?
+    }
+}
+
+test "leak allowed" {
+    provide { std.sys.Host } {
+        bloodot_client.play_with(bloodot_client.Play { allow_leaks: true }) { mut g => let _ = g.client.call(LOADER, "leak", [])? }?
+    }
+}
+
+@timeout(ms: 3000)
+test "hung" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g => let _ = g.client.call(BALL, "hang", [])? }?
+    }
+}
+
+test "image" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let args = [std.json.Value.parse("\"res://art/dot.png\"")?]
+            let found = g.client.call(LOADER, "found", args)?
+            assert found.as_bool() == Option.Some(true)
+        }?
+    }
+}
+BLOOD
+    cat > godot/loader.gd <<'GD'
+extends Node
+func found(path: String) -> bool:
+	return load(path) is Texture2D
+func leak() -> void:
+	Timer.new()
+GD
+    cat >> godot/scenes/main.tscn <<'TSCN'
+
+[node name="Loader" type="Node" parent="."]
+TSCN
+    sed -i 's|^\[gd_scene format=3\]|[gd_scene format=3]\n\n[ext_resource type="Script" path="res://loader.gd" id="1"]|; $a script = ExtResource("1")' godot/scenes/main.tscn
+    cat > "$work/failures.py" <<'PY'
+import os
+def ok(r):
+    status = {t["name"]: t["status"] for t in r["tests"]}
+    told = {d["message"].split("\n")[0]: d for d in r["diagnostics"]}
+    want = {"assertion": "3 != 4", "missing node": "no_node: ", "trapped": "blood_trap: ", "leaked": "leak: still alive when the game ended: Timer:"}
+    for name, text in want.items():
+        d = told["tests.more." + name]
+        assert text in d["message"], d["message"]
+        assert name == "missing node" or os.path.exists(d["message"].split("game log: ")[1].split("\n")[0]), "no log"
+        assert d["path"] is None or d["path"].startswith("tests/"), d
+    d = told["tests.more.assertion"]
+    assert (d["path"], d["line"]) == ("tests/src/more_tests.blood", 10), d
+    passed = sorted(n for n, s in status.items() if s == "passed" and n.startswith("tests"))
+    assert passed == ["tests.more.image", "tests.more.leak allowed", "tests.the ball bounces off the right wall"], status
+    assert status["tests.more.hung"] == "failed", status
+    return True
+PY
+    before="$(sha256sum godot/_gen/bin/*)"
+    expect 1 '(sys.path.insert(0, "..") or __import__("failures").ok(r))' test
+    no_game_left
+    [[ "$(sha256sum godot/_gen/bin/*)" == "$before" ]] || die "test changed the library that build made"
+    ! grep -qa BLOODOT_BRIDGE godot/_gen/bin/* || die "the game's own library holds a bridge"
+    grep -qa BLOODOT_BRIDGE .bloodot/dev/godot/_gen/bin/* || die "the dev library holds no bridge"
+    # It passed a moment ago, and must not pass from Blood's cache without a fresh build.
+    ! blood test -k "right wall" > plain.txt 2>&1 || die "plain blood test passed"
+    grep -q 'no_build: .*`bloodot test`' plain.txt || die "plain blood test: $(cat plain.txt)"
+    expect 0 'len(r["tests"]) == 1' test -k "right wall"
+    expect 2 'codes == ["no_tests"]' test -k "no such test"
+    echo 'pub fn oops( {' >> tests/src/more_tests.blood
+    expect 1 'codes[0] == "blood:syntax_error"' test
+}
+
+dev_keeps_state() {
+    fresh dev_keeps_state
+    sed -i 's/= 600.0f32/= 9000.0f32/; s/me.emit(.Bounced { count }) }/me.emit(.Bounced { count }); bloodot.Scene.print("A ${count}") }/' game/src/ball.blood
+    "$bloodot" dev --headless > dev.txt 2>&1 &
+    local dev=$!
+    trap 'kill $dev 2> /dev/null || true' EXIT
+    # saw COUNT PATTERN: waits until that many lines match.
+    saw() {
+        for _ in {1..300}; do [[ "$(grep -c "$2" dev.txt)" -ge "$1" ]] && return 0; sleep 0.1; done
+        die "no $1 x $2: $(grep -v '^[AB] ' dev.txt)"
+    }
+    saw 1 "running build"
+    saw 9 "^A "
+    sed -i 's/"A \${count}"/"B ${count}"/' game/src/ball.blood
+    saw 1 "kept the state of 1 nodes"
+    saw 3 "^B "
+    local last_a first_b
+    last_a="$(grep '^A ' dev.txt | tail -1 | cut -c3-)"
+    first_b="$(grep '^B ' dev.txt | sed -n 2p | cut -c3-)"
+    ((first_b > 9 && first_b <= last_a + 3)) || die "the count went from $last_a to $first_b"
+    # A mistake leaves the game running, and correcting it goes on from there.
+    cp game/src/ball.blood good.txt
+    echo 'pub fn oops( {' >> game/src/ball.blood
+    saw 1 "the last good build plays on"
+    local count
+    count="$(grep -c '^B ' dev.txt)"
+    saw $((count + 3)) "^B "
+    cp good.txt game/src/ball.blood
+    saw 2 "kept the state of 1 nodes"
+    # A scene counts as an edit; a test does not.
+    echo >> tests/src/main_tests.blood
+    sed -i 's/Vector2(576, 324)/Vector2(576, 300)/' godot/scenes/main.tscn
+    saw 3 "kept the state of 1 nodes"
+    sleep 1
+    [[ "$(grep -c "running build" dev.txt)" == 4 ]] || die "restarts: $(grep bloodot dev.txt)"
+    kill -TERM "$dev"
+    wait "$dev" || die "dev ended with $?"
+    trap - EXIT
+    no_game_left
+}
+
 scaffolds_and_runs
 echo "ok: scaffolds_and_runs"
-cases=(clean_clone compile_error missing_godot bad_toml trap_and_timeout user_edits_survive linked_runtime)
+cases=(clean_clone compile_error missing_godot bad_toml trap_and_timeout user_edits_survive linked_runtime
+    failing_game_tests dev_keeps_state)
+[[ $# -lt 2 ]] || cases=("${@:2}")
 pids=()
 for c in "${cases[@]}"; do (set -e; "$c") > "$work/$c.log" 2>&1 & pids+=($!); done
 status=0

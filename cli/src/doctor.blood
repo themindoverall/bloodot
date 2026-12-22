@@ -9,11 +9,11 @@ pub fn doctor(project: Option<Project>, mut report: Report) -> u8 needs { std.sy
     let blood: Result<str, Failure> = try blood_version(cwd)
     tool(mut report, "blood", move blood, "", "everything")
     let godot: Result<str, Failure> = try godot_version(cwd)
-    tool(mut report, "godot", move godot, minimum, "`new` and `run`, and the first `sync`, `check` or `build` of a project")
+    tool(mut report, "godot", move godot, minimum, "`new`, `run`, `test` and `dev`, and the first `sync`, `check` or `build` of a project")
     let clang: Result<str, Failure> = try first_line("clang", ["--version"], cwd)
-    tool(mut report, "clang", move clang, "", "`build` and `run`: Blood links with it")
+    tool(mut report, "clang", move clang, "", "`build`, `run`, `test` and `dev`: Blood links with it")
     let runtime: Result<str, Failure> = try runtime_home()
-    tool(mut report, "runtime", move runtime, "", "`new`, `sync`, `check`, `build` and `run`")
+    tool(mut report, "runtime", move runtime, "", "`new`, `sync`, `check`, `build`, `run`, `test` and `dev`")
 
     // Nothing here needs a virtual display yet, so its absence is not a failure.
     let xvfb: Result<str, Failure> = try first_line("xvfb-run", ["--help"], cwd)
@@ -70,6 +70,6 @@ priv fn writable(p: Project, mut report: Report) needs { std.sys.Fs } {
         true
     } catch { std.sys.IoError { .. } => false }
     if ok { return report.probes.push(probe("project", "ok", p.root, "")) }
-    report.probes.push(probe("project", "broken", "cannot write to `${p.root}`", "`sync`, `check`, `build` and `run`"))
+    report.probes.push(probe("project", "broken", "cannot write to `${p.root}`", "`sync`, `check`, `build`, `run`, `test` and `dev`"))
     report.diagnostics.push(diagnostic("not_writable", "cannot write to `${p.root}`", "give yourself write permission on that folder"))
 }

@@ -40,14 +40,18 @@ pub fn sync_bindings(p: Project, here: config.Lock, mut report: Report) needs { 
 /// The installed Godot's version, if it is as new as the project asks.
 pub fn godot_for(p: Project) -> str needs { std.sys.Process } fails { Failure } {
     let version = godot_version(p.root)?
-    if !config.is_at_least(version, p.config.godot) {
-        fail failure(EXIT_TOOLCHAIN, "godot_old", "Godot ${version} is older than `toolchain.godot`, ${p.config.godot}", "install Godot ${p.config.godot} or later")
-    }
+    accept_godot(p, version)?
     version
 }
 
+pub fn accept_godot(p: Project, version: str) fails { Failure } {
+    if !config.is_at_least(version, p.config.godot) {
+        fail failure(EXIT_TOOLCHAIN, "godot_old", "Godot ${version} is older than `toolchain.godot`, ${p.config.godot}", "install Godot ${p.config.godot} or later")
+    }
+}
+
 /// Stands for the generator's version: a bloodot built from other source may generate other text.
-priv fn program_hash() -> str needs { std.sys.Fs, std.sys.Process } {
+pub fn program_hash() -> str needs { std.sys.Fs, std.sys.Process } {
     try {
         let bytes = std.sys.Fs.read(std.sys.Fs.resolve(std.sys.Process.self_path()?)?)?
         std.enc.hex_32(std.hash.blake3(bytes))

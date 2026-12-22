@@ -1,5 +1,13 @@
 /// Starting a game with a bridge, and ending it whatever happens.
-namespace bloodot_cli.bridge
+namespace bloodot_client
+
+/// The file in a game's private folder that holds its process id.
+pub const PID_FILE: str = "pid"
+
+/// A folder only this user can enter, on most systems.
+pub fn runtime_folder() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+}
 
 /// How to start a game built with `bloodot gen --bridge`.
 pub struct Launch {
@@ -15,6 +23,17 @@ pub struct Launch {
     /// How long the game may take to start, and to answer.
     pub timeout_ns: u64 = 20_000_000_000u64
     pub args: Vec<str> = ["--headless"]
+    /// The scene to start, as `res://..`; empty for the main one.
+    pub scene: str = ""
+    /// The game ends itself when its first client leaves.
+    pub once: bool = false
+    /// Where to make the game's private folder. Empty for the user's runtime folder. Keep it
+    /// short: a socket's path may have about 100 bytes.
+    pub base: str = ""
+    /// Where to write what the game prints. Empty for a file that goes away with the game.
+    pub log: str = ""
+    /// Print to this process's own output instead, and let Ctrl-C reach the game.
+    pub attached: bool = false
     /// Environment variables to add or replace.
     pub env: Vec<(str, str)> = []
 }
@@ -27,6 +46,7 @@ pub struct Game {
     priv child: std.sys.IoChild
     /// A private folder for the socket and the log.
     priv folder: str
+    priv log: str
 }
 
 /// Starts a game, runs `body` with it, and ends it if `body` did not.
@@ -35,8 +55,8 @@ pub fn with_game<R>(
 ) -> R needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
 } fails { BridgeError, E } {
-    let game = start(launch)?
-    defer end(move game)
+    let game = Game.start(launch)?
+    defer Game.end(move game)
     body(mut game)?
 }
 
@@ -53,21 +73,37 @@ pub fn Game.wait(mut g: Game, timeout_ns: u64) -> std.sys.Exit fails { BridgeErr
     }
 }
 
-/// What the game has printed so far.
-pub fn Game.log(g: Game) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${g.folder}/log") ?? "" }
+/// How the game ended, or `None` while it runs.
+pub fn Game.exited(mut g: Game) -> Option<std.sys.Exit> fails { BridgeError } {
+    try { g.child.try_wait()? } catch {
+        std.sys.IoError { kind, .. } => fail BridgeError { code: "io_error", message: kind.message() },
+    }
+}
 
-priv fn start(launch: Launch) -> Game needs {
+/// What the game has printed so far. Empty for an attached game.
+pub fn Game.log(g: Game) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(g.log) ?? "" }
+
+/// Connects again after `g.client.close()`.
+pub fn Game.reconnect(mut g: Game) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    g.client.close()
+    g.client = Client.connect(g.socket, g.nonce, g.client.timeout_ns)?
+}
+
+/// Starts a game and connects to it. Pass the result to [[Game.end]]; [[with_game]] does so itself.
+pub fn Game.start(launch: Launch) -> Game needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
 } fails { BridgeError } {
     let nonce = random_hex()?
-    let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let base = if launch.base == "" { runtime_folder() } else { launch.base.clone() }
     let folder = "${base}/bloodot-${nonce[0u64..12u64]}"
     let socket = "${folder}/bridge"
+    let log = if launch.log == "" { "${folder}/log" } else { launch.log.clone() }
     let child = try {
         std.sys.Fs.create_dir_mode(folder, 448u32)?
-        let log = std.sys.Stream.File { path: "${folder}/log" }
+        let out: std.sys.Stream = if launch.attached { .Inherit } else { .File { path: log.clone() } }
         std.sys.spawn_io(command(launch, socket, nonce), std.sys.SpawnOptions {
-            stdin: .Null, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+            stdin: .Null, stdout: out, stderr: if launch.attached { .Inherit } else { .MergeStdout },
+            own_group: !launch.attached, reset_sigpipe: true,
         })?
     } catch {
         std.sys.IoError { kind, path } => {
@@ -75,13 +111,15 @@ priv fn start(launch: Launch) -> Game needs {
             fail BridgeError { code: "no_godot", message: "cannot start `${launch.godot}`: ${kind.message()} ${path}" }
         },
     }
+    // For whoever has to clean up after a client that was killed.
+    try { std.sys.write_text("${folder}/${PID_FILE}", "${child.pid()}")? } catch { std.sys.IoError { .. } => () }
     match reach(mut child, launch, socket, nonce) {
-        .Ok(client) => Game { client, socket, nonce, child: move child, folder },
+        .Ok(client) => Game { client, socket, nonce, child: move child, folder, log },
         .Err(e) => {
             child.abort()
-            let log = std.sys.Fs.read_text("${folder}/log") ?? ""
+            let said = if launch.attached { "" } else { std.sys.Fs.read_text(log) ?? "" }
             remove(folder)
-            fail BridgeError { code: e.code, message: "${e.message}\n${log}" }
+            fail BridgeError { code: e.code, message: "${e.message}\n${said}".trim() }
         },
     }
 }
@@ -95,15 +133,28 @@ priv fn command(launch: Launch, socket: str, nonce: str) -> std.sys.Command need
     }
     cmd.args.push("--path")
     cmd.args.push(launch.project.clone())
+    if launch.scene != "" {
+        cmd.args.push("--scene")
+        cmd.args.push(launch.scene.clone())
+    }
+    let changes: Vec<(str, str)> = [
+        ("BLOODOT_BRIDGE_SOCKET", socket.clone()),
+        ("BLOODOT_BRIDGE_NONCE", nonce.clone()),
+        ("BLOODOT_BRIDGE_MODE", if launch.deterministic { "deterministic" } else { "interactive" }),
+        ("BLOODOT_BRIDGE_ONCE", if launch.once { "1" } else { "0" }),
+        ("BLOODOT_BRIDGE_LEASE_MS", "${launch.lease_ms}"),
+    ]
+    for v in launch.env { changes.push((v.0.clone(), v.1.clone())) }
+    cmd.env = .Some(environment(changes))
+    cmd
+}
+
+/// This process's environment with some variables added or replaced; a later one wins.
+pub fn environment(changes: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
     let env: Map<str, str> = Map.new()
     for v in std.sys.Env.vars() { env.insert(v.0.clone(), v.1.clone()) }
-    env.insert("BLOODOT_BRIDGE_SOCKET", socket.clone())
-    env.insert("BLOODOT_BRIDGE_NONCE", nonce.clone())
-    env.insert("BLOODOT_BRIDGE_MODE", if launch.deterministic { "deterministic" } else { "interactive" })
-    env.insert("BLOODOT_BRIDGE_LEASE_MS", "${launch.lease_ms}")
-    for v in launch.env { env.insert(v.0.clone(), v.1.clone()) }
-    cmd.env = .Some(["${name}=${env.get(name) ?? ""}" for name in env.keys()])
-    cmd
+    for v in changes { env.insert(v.0.clone(), v.1.clone()) }
+    ["${name}=${env.get(name) ?? ""}" for name in env.keys()]
 }
 
 /// Connects as soon as the game listens.
@@ -126,7 +177,8 @@ priv fn reach(
     }
 }
 
-priv fn end(move g: Game) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
+/// Kills the game if it still runs, and removes its private folder.
+pub fn Game.end(move g: Game) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
     let Game { client, child, folder, .. } = move g
     client.close()
     child.abort()
@@ -137,7 +189,8 @@ priv fn remove(folder: str) needs { std.sys.Fs } {
     try { std.sys.Fs.remove_tree(folder)? } catch { std.sys.IoError { .. } => () }
 }
 
-priv fn random_hex() -> str needs { std.sys.Random } fails { BridgeError } {
+/// 32 random hexadecimal digits.
+pub fn random_hex() -> str needs { std.sys.Random } fails { BridgeError } {
     let random = try { std.sys.Random.bytes(16u64)? } catch {
         std.os.Errno { .. } => fail BridgeError { code: "io_error", message: "the system gave no random bytes" },
     }

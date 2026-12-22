@@ -7,6 +7,7 @@
 ```text
 bloodot/        Runtime library: C shim, engine services, `@derive(bloodot.Class | Signals | Method)`
 bridge/         Dev bridge: lets another process inspect, step and restore a running game
+client/         The bridge's client, and `play`, with which a test plays the game
 cli/            The `bloodot` command, and `e2e.sh`, which tests it on a new project
 bindgen/        Generates typed bindings for the whole Godot API, and `verify.sh`, which tests them
 demo_ext/       Demo game package: `BloodOrbiter` and `BloodSpring`, no FFI
@@ -28,19 +29,21 @@ bloodot run            # sync, build, import assets, start Godot
 
 | Verb | Does |
 |---|---|
-| `new <path>` | Creates a project: `sim/` (pure rules), `game/` (Godot classes, no FFI), `godot/` (yours and the editor's) |
+| `new <path>` | Creates a project: `sim/` (pure rules), `game/` (Godot classes, no FFI), `tests/` (tests that play the game), `godot/` (yours and the editor's) |
 | `sync [--upgrade]` | Writes the glue, the runtime copy, the extension file, and four settings in `project.godot`. A second run changes nothing |
 | `check` | `sync`, then `blood check`, then Bloodot's own rules |
 | `build [--release]` | `sync`, then builds the library Godot loads |
 | `run [--scene S] [--headless] [--timeout SECONDS] [-- GODOT ARGS]` | `build`, then runs the game |
+| `test [-k TEXT]` | Builds the game with the dev bridge, then runs every test, also those that play the game |
+| `dev [--scene S] [--headless]` | Runs the game, and after each edit restarts it in the same state |
 | `doctor`, `guide [topic]` | Checks the machine; prints short topics |
 | `gen <game> -o <glue>` | Writes one glue package. `sync` does this for a project |
 
-Every verb takes `--json` and then prints one JSON object. Exit codes: `0` success, `1` the game is wrong, `2` the command line or `bloodot.toml` is wrong, `3` a tool is missing or not the locked version, `4` Godot crashed or timed out, `101` Blood code trapped. See `bloodot guide json`.
+Every verb but `dev` takes `--json` and then prints one JSON object. Exit codes: `0` success, `1` the game is wrong, `2` the command line or `bloodot.toml` is wrong, `3` a tool is missing or not the locked version, `4` Godot crashed or timed out, `101` Blood code trapped. See `bloodot guide json`.
 
-**After a fresh clone, run `bloodot sync` before any `blood` command.** The glue, the Godot bindings and the runtime library are not in version control, and Blood does not load a workspace with a missing member.
+**After a fresh clone, run `bloodot sync` before any `blood` command.** The glue, the Godot bindings and the runtime packages are not in version control, and Blood does not load a workspace with a missing member.
 
-**The runtime library is copied into each project**, at `.bloodot/runtime`. Blood accepts only workspace members inside the project, so a path to this repository is refused. A Git dependency loads, but only if the game package sets `allow_ffi`, which would let game code reach C. `bloodot` finds the library to copy next to its own program or in a folder above it, or at `$BLOODOT_HOME`. `bloodot.lock` holds its hash.
+**Three packages are copied into each project**: the runtime library, the dev bridge and its client, at `.bloodot/bloodot`, `.bloodot/bridge` and `.bloodot/client`. Blood accepts only workspace members inside the project, so a path to this repository is refused. A Git dependency loads, but only if the game package sets `allow_ffi`, which would let game code reach C. `bloodot` finds them next to its own program or in a folder above it, or at `$BLOODOT_HOME`. `bloodot.lock` holds their hash.
 
 ## Work on Bloodot
 
@@ -109,14 +112,31 @@ The trap is reported as a Godot error with the Blood source line, and `bloodot r
 
 ## Controlling a running game
 
-`bloodot gen <game> -o <dev glue folder> --bridge --build-hash <hash>` writes glue that includes the dev bridge. Never ship it: a client can call any method in the game. Release glue, made without `--bridge`, contains none of it.
-
-The bridge starts only when the environment names a socket in a private folder and a nonce. `cli/src/bridge.blood` is the client, and `cli/src/bridge_game.blood` starts a game with a bridge:
+A test can play the real game, step by exact step:
 
 ```blood
-let ticks = bloodot_cli.bridge.with_game(bloodot_cli.bridge.Launch { project: "path/to/godot" }) { mut g =>
+@tag("godot")
+test "the ball bounces off the right wall" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            let _ = g.client.step_ticks(60u64)?
+            let ball: game.ball.Ball = g.client.state("/root/Main/Ball")?
+            assert ball.mover.bounces == 1
+        }?
+    }
+}
+```
+
+`bloodot test` builds the game from the code as it is now and runs such tests with all others. Each has a Godot of its own. It also fails if Blood code trapped or objects leaked. `bloodot dev` uses the same bridge to carry the state of the game over a restart. See `bloodot guide testing`, `bloodot guide dev` and [ADR-017](docs/decisions/20261222-017-test-and-dev-verbs.md).
+
+Outside a project, `bloodot gen <game> -o <dev glue folder> --bridge --build-hash <hash>` writes glue that includes the dev bridge. Never ship it: a client can call any method in the game. Release glue, made without `--bridge`, contains none of it.
+
+The bridge starts only when the environment names a socket in a private folder and a nonce. `client/` starts a game with a bridge and talks to it:
+
+```blood
+let ticks = bloodot_client.with_game(bloodot_client.Launch { project: "path/to/godot" }) { mut g =>
     g.client.step_ticks(60u64)?.physics_ticks    // exactly 60
 }?
 ```
 
-To let the bridge read and restore a class's private state, derive `std.Json` too: `@derive(bloodot.Class, std.Json)`. [ADR-015](docs/decisions/20261222-015-bloodot-bridge.md) has the protocol, the security rules and the limits.
+To let tests and `dev` read and restore a class's private state, derive `std.Json` too: `@derive(bloodot.Class, std.Json)`. [ADR-015](docs/decisions/20261222-015-bloodot-bridge.md) has the protocol, the security rules and the limits.

@@ -11,6 +11,10 @@ priv layer FakeTools(tools: Tools): std.sys.Process needs { std.sys.Fs } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         if cmd.program == "blood" {
             if cmd.args[0] == "--version" { return said(0u8, "blood ${tools.blood} (#1, store)") }
+            if cmd.args[0] == "pkg" {
+                std.sys.write_text("${cmd.cwd}/package.lock", "Lock { deps: [LockedDep { name: \"jsonrpc\" }] }")?
+                return said(0u8, "")
+            }
             if cmd.args[1] == "map" {
                 return said(0u8, "{\"sigs\":[{\"name\":\"game.ball.Ball\"},{\"name\":\"game.ball.Class_for_Ball\"}]}")
             }
@@ -44,6 +48,10 @@ priv fn install() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("/opt/bloodot/src/glue.blood", "namespace bloodot.glue")?
     std.sys.write_text("/opt/bloodot/src/x_tests.blood", "test")?
     std.sys.Fs.make_dir_all("/opt/bloodot/gd")?
+    for part in ["bridge", "client"] {
+        std.sys.Fs.make_dir_all("/opt/${part}")?
+        std.sys.write_text("/opt/${part}/package.blood", "Package {}")?
+    }
     for name in ["engine", "math"] { std.sys.write_text("/opt/bloodot/gd/${name}.blood", "namespace gd")? }
 }
 
@@ -61,15 +69,19 @@ test "new scaffolds, a second sync changes nothing, and check passes" {
         assert outcome(mut made, try new_project("/w/pong", mut made)) == "0 "
         assert made.changed.contains("glue/src/glue.blood") && made.changed.contains("bloodot.lock")
         assert std.sys.Fs.read_text("/w/pong/bloodot.toml")?.contains("name = \"pong\"")
-        assert is_there("/w/pong/.bloodot/runtime/src/glue.blood")
-        assert !is_there("/w/pong/.bloodot/runtime/src/x_tests.blood")
+        assert is_there("/w/pong/.bloodot/bloodot/src/glue.blood")
+        assert !is_there("/w/pong/.bloodot/bloodot/src/x_tests.blood")
         assert is_there("/w/pong/.bloodot/gd/src/classes/object.blood") && is_there("/w/pong/.bloodot/gd/src/engine.blood")
         assert !is_there("/w/pong/.bloodot/api/extension_api.json")
 
         let again = Report { verb: "sync" }
         // From a folder inside the project, as a user would.
         assert outcome(mut again, try sync_in("/w/pong/game/src", false, mut again)) == "0 "
-        assert again.changed.len() == 0
+        assert again.changed.len() == 0 && again.classes == ["game.ball.Ball"]
+        std.sys.write_text("/w/pong/glue/src/glue.blood", "edited by hand")?
+        let undone = Report { verb: "sync" }
+        assert outcome(mut undone, try sync_in("/w/pong", false, mut undone)) == "0 "
+        assert undone.changed == ["glue/src/glue.blood"]
         let checked = Report { verb: "check" }
         assert outcome(mut checked, try check_in("/w/pong", mut checked)) == "0 "
 
@@ -86,7 +98,7 @@ test "sync restores what a clean checkout lacks and follows the runtime library"
         for generated in ["glue", ".bloodot", "godot/_gen", "godot/.godot"] { std.sys.Fs.remove_tree("/w/pong/${generated}")? }
         let clean = Report { verb: "sync" }
         assert outcome(mut clean, try sync_in("/w/pong", false, mut clean)) == "0 "
-        assert is_there("/w/pong/glue/package.blood") && is_there("/w/pong/.bloodot/runtime/package.blood")
+        assert is_there("/w/pong/glue/package.blood") && is_there("/w/pong/.bloodot/bloodot/package.blood")
 
         std.sys.write_text("/opt/bloodot/src/glue.blood", "namespace bloodot.glue // newer")?
         let drifted = Report { verb: "sync" }
@@ -94,7 +106,50 @@ test "sync restores what a clean checkout lacks and follows the runtime library"
         assert drifted.changed.len() == 0
         let upgraded = Report { verb: "sync" }
         assert outcome(mut upgraded, try sync_in("/w/pong", true, mut upgraded)) == "0 "
-        assert upgraded.changed == [".bloodot/runtime", "bloodot.lock"]
+        assert upgraded.changed == [".bloodot/bloodot", "${DEV_GLUE}/src/glue.blood", "bloodot.lock"]
+    }
+}
+
+test "a bloodot in a repository of its own may change without asking" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        std.sys.Fs.make_dir_all("/opt/.git")?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        std.sys.write_text("/opt/client/package.blood", "Package {} // newer")?
+        let newer = Report { verb: "sync" }
+        assert outcome(mut newer, try sync_in("/w/pong", false, mut newer)) == "0 "
+        assert newer.changed.contains(".bloodot/client") && newer.changed.contains("bloodot.lock")
+    }
+}
+
+test "the build hash follows the game's code, not its tests or scenes" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        let p = open_project("/w/pong")?
+        let first = sync_build(p, false, mut r)?.hash
+        assert std.sys.Fs.read_text("/w/pong/${DEV_GLUE}/src/glue.blood")?.contains(first)
+        assert !std.sys.Fs.read_text("/w/pong/glue/src/glue.blood")?.contains("bridge")
+        for same in ["tests/src/ball_tests.blood", "game/src/ball_tests.blood", "godot/scenes/main.tscn"] {
+            std.sys.write_text("/w/pong/${same}", "edited")?
+        }
+        assert sync_build(p, false, mut r)?.hash == first
+        std.sys.write_text("/w/pong/sim/src/bounce.blood", "edited")?
+        assert sync_build(p, false, mut r)?.hash != first
+    }
+}
+
+test "a workspace that lacks a folder is told which" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        std.sys.write_text("/w/pong/workspace.blood", "Workspace { members: [\"glue\", \".bloodot/bloodot\", \".bloodot/gd\", \".bloodot/client\"] }")?
+        let old = Report { verb: "sync" }
+        assert outcome(mut old, try sync_in("/w/pong", false, mut old)) == "2 missing_member"
+        assert old.diagnostics[0].fix == Option.Some("add \".bloodot/bridge\", \".bloodot/dev_glue\" to `members`")
     }
 }
 
@@ -137,7 +192,7 @@ test "another godot or runtime library makes new bindings, and stale files go" {
         provide { FakeTools(Tools { godot: "4.9.stable.x" }) } {
             let r = Report { verb: "sync" }
             assert outcome(mut r, try sync_in("/w/pong", true, mut r)) == "0 "
-            assert r.changed == [".bloodot/runtime", ".bloodot/gd", "bloodot.lock"]
+            assert r.changed == [".bloodot/bloodot", ".bloodot/gd", "${DEV_GLUE}/src/glue.blood", "bloodot.lock"]
             assert !is_there("/w/pong/.bloodot/gd/src/classes/gone.blood")
             assert std.sys.Fs.read_text("/w/pong/.bloodot/gd/src/engine.blood")?.contains("newer")
         }
@@ -188,6 +243,17 @@ test "the asset stamp follows assets and ignores generated files" {
         std.sys.write_text("/g/_gen/lib.so", "x")?
         assert asset_stamp("/g")? == first
         std.sys.write_text("/g/b.png", "2")?
-        assert asset_stamp("/g")? != first
+        let second = asset_stamp("/g")?
+        assert second != first
+        // Editing a scene or a script imports nothing; a new scene or a class's name does.
+        std.sys.write_text("/g/a.tscn", "1")?
+        std.sys.write_text("/g/a.gd", "extends Node\nvar x = 1")?
+        let third = asset_stamp("/g")?
+        assert third != second
+        std.sys.write_text("/g/a.tscn", "changed")?
+        std.sys.write_text("/g/a.gd", "extends Node\nvar x = 200")?
+        assert asset_stamp("/g")? == third
+        std.sys.write_text("/g/a.gd", "class_name A\nextends Node\nvar x = 200")?
+        assert asset_stamp("/g")? != third
     }
 }

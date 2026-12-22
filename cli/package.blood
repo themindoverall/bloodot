@@ -4,7 +4,7 @@ Package {
     entry: "bloodot_cli.main"
     deps: [
         Dep { name: "bloodot_bindgen" }
-        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "bloodot_client" }
         Dep { name: "toml", source: .Blood }
     ]
 }

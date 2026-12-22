@@ -1,8 +1,8 @@
 /// The client of BloodotBridge: drives a running game over its Unix socket.
 ///
-/// One call per bridge method, each waiting for its answer. `bridge_game.blood` starts a game to
+/// One call per bridge method, each waiting for its answer. `game.blood` starts a game to
 /// talk to. The protocol is described in docs/decisions/20261222-015-bloodot-bridge.md.
-namespace bloodot_cli.bridge
+namespace bloodot_client
 
 pub const PROTOCOL: u64 = 1u64
 
@@ -21,6 +21,8 @@ pub struct Client {
     /// How long one answer may take.
     pub timeout_ns: u64
     pub hello: Hello
+    /// Why the latest failed call failed, as `code: message`.
+    pub last_error: str
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -175,7 +177,7 @@ pub fn Client.open(
         let raw = std.os.into_raw(std.sys.Unix.connect(socket)?)
         std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Readable))?
         Client {
-            raw, poller, input: std.bytes.Bytes.new(), next_id: 0, timeout_ns,
+            raw, poller, input: std.bytes.Bytes.new(), next_id: 0, timeout_ns, last_error: "",
             hello: Hello {
                 protocol: 0u64, build_hash: "", godot: "", nonce: "", mode: "", exact: false,
                 physics_ticks_per_second: 0, physics_ticks: 0u64, process_frames: 0u64,
@@ -259,6 +261,17 @@ pub fn Client.quit(mut c: Client, code: u8) needs { std.sys.Net, std.sys.Poll, s
 
 /// Sends one request and decodes its result.
 pub fn Client.request<P: std.Json, R: std.Json>(
+    mut c: Client, method: str, params: P,
+) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+    try { ask<P, R>(mut c, method, params)? } catch {
+        BridgeError { code, message } => {
+            c.last_error = "${code}: ${message} (${method})"
+            fail BridgeError { code, message }
+        },
+    }
+}
+
+priv fn ask<P: std.Json, R: std.Json>(
     mut c: Client, method: str, params: P,
 ) -> R needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
     c.next_id = c.next_id + 1

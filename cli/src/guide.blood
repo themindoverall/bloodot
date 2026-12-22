@@ -9,7 +9,8 @@ pub fn topics() -> Vec<Topic> {
         Topic { name: "start", about: "from an empty folder to a running game" },
         Topic { name: "layout", about: "what each folder is for and who writes it" },
         Topic { name: "classes", about: "a Godot class in Blood: fields, hooks, methods, signals" },
-        Topic { name: "testing", about: "testing game code without Godot" },
+        Topic { name: "testing", about: "testing game code, with and without Godot" },
+        Topic { name: "dev", about: "editing while the game runs" },
         Topic { name: "config", about: "bloodot.toml and bloodot.lock" },
         Topic { name: "json", about: "--json output and exit codes, for scripts and agents" },
     ]
@@ -30,6 +31,7 @@ pub fn text(topic: str) -> Option<str> {
     if topic == "layout" { return .Some(LAYOUT) }
     if topic == "classes" { return .Some(classes()) }
     if topic == "testing" { return .Some(testing()) }
+    if topic == "dev" { return .Some(DEV) }
     if topic == "config" { return .Some(config_topic()) }
     if topic == "json" { return .Some(JSON) }
     .None
@@ -59,7 +61,7 @@ bloodot run --headless --timeout 60 -- --quit-after 120
 ```
 
 Everything after `--` goes to Godot. After an edit, `bloodot check` is the quickest answer and
-`blood test` runs the tests. On a fresh clone, run `bloodot sync` before any `blood` command:
+`bloodot test` runs the tests. `bloodot dev` keeps the game running while you edit. On a fresh clone, run `bloodot sync` before any `blood` command:
 the workspace names folders that are not in version control.
 "#
 
@@ -68,13 +70,17 @@ priv const LAYOUT: str = r#"# Layout
 ```text
 bloodot.toml      yours       the project's settings
 bloodot.lock      bloodot's   the versions it was built with; commit it
+package.lock      Blood's     the packages it was built with; commit it
 sim/              yours       rules of the game; no engine, no capabilities
 game/             yours       Godot classes; no FFI
+tests/            yours       tests that play the whole game
 godot/            yours       the Godot project: scenes, assets, project.godot
 godot/_gen/       bloodot's   the extension file and the built library
 glue/             bloodot's   connects game/ to Godot
-.bloodot/runtime  bloodot's   the runtime library, copied from this bloodot
+.bloodot/bloodot  bloodot's   the runtime library, copied from this bloodot
 .bloodot/gd       bloodot's   typed calls for the whole API of your Godot
+.bloodot/dev*     bloodot's   the game as `test` and `dev` run it, open to other programs
+.bloodot/test     bloodot's   what the games of failed tests printed
 ```
 
 Do not edit or commit what is bloodot's, except the lock: `bloodot sync` writes it again. In
@@ -96,11 +102,50 @@ priv fn classes() -> str {
 }
 
 priv fn testing() -> str {
-    let out = "# Testing\n\n`blood test` runs every test in milliseconds, without Godot. Put tests in `*_tests.blood` beside\nthe code.\n\n"
+    let out = "# Testing\n\n```sh\nbloodot test\nbloodot test -k bounces\nblood test --skip-tag godot\n```\n\nThe second runs only the tests whose name holds that text. The third skips those that play the\ngame, and answers in milliseconds.\n\nMost tests need no Godot. Put them in `*_tests.blood` beside the code.\n\n"
     out.push(excerpt(bloodot_cli.scaffold.GAME_TESTS, "test ", ""))
-    out.push("\nTo see the class inside Godot, let a run end by itself and read its result:\n\n```sh\nbloodot run --headless --json --timeout 60 -- --quit-after 120\n```\n")
+    out.push("\n## Playing the game\n\nA test in `tests/` can play the real game, step by exact step:\n\n")
+    out.push(excerpt(bloodot_cli.scaffold.TESTS, "@tag", ""))
+    out.push(PLAYING)
     out
 }
+
+priv const PLAYING: str = r#"
+`g.client` can also:
+
+```text
+tree(path, depth)               list nodes
+properties(path, names)         read Godot properties
+set(path, name, value)          set one
+call(path, method, args)        call any method, also GDScript's
+state<T>(path)                  read a class's own fields; the class must derive std.Json
+step_ticks(n), step_frames(n)   let time pass; the game stands still in between
+snapshot(), restore(s)          save and load the state of every class that derives std.Json
+events(since, kinds)            what happened: `log`, `trap`, `signal`
+```
+
+Each test has a Godot of its own, with an empty `user://`. It fails if Blood code trapped, or if
+objects were still alive after the game ended. To allow that, or to start another scene, use
+`play_with(bloodot_client.Play { scene: "res://scenes/other.tscn" }) { mut g => .. }?`.
+
+The library under test is always built from the code as it is now. Plain `blood test` cannot
+promise that, so there these tests fail.
+"#
+
+priv const DEV: str = r#"# Dev
+
+```sh
+bloodot dev
+```
+
+This starts the game. After each edit to the code, a scene or an asset it builds again, starts
+the new game, and gives it the state of the old one. An edit that does not compile leaves the old
+game running. Close the game or press Ctrl-C to stop.
+
+Only the fields of classes that derive `std.Json` are carried over. What Godot holds is not, such
+as a node's `position` or a GDScript variable, and nodes that the game added itself. If the new
+scene has no place for the state, the game starts afresh, and `dev` says why.
+"#
 
 priv fn config_topic() -> str {
     let out = "# bloodot.toml\n\n```toml\n"
@@ -119,6 +164,7 @@ verb, ok       the verb, and whether it succeeded
 classes        Godot classes found in game/
 changed        files written
 artifact       the library `build` made, or null
+tests          what `test` ran: name, and status `passed`, `failed` or `refused`
 probes         what `doctor` found: name, status, detail, blocks
 output         text the verb exists to print, such as Godot's output
 diagnostics    code, message, path, line, col, fix; the last four can be null
@@ -128,7 +174,7 @@ A code that starts with `blood:` comes from the Blood compiler.
 
 ```text
 0    success
-1    the game does not compile, breaks a rule, or failed while running
+1    the game does not compile, breaks a rule, or failed while running or in a test
 2    the command line, bloodot.toml or the layout is wrong
 3    a tool is missing, broken or not the locked version
 4    Godot crashed or ran out of time

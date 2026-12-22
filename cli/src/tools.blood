@@ -78,7 +78,7 @@ pub fn blood_problems(o: std.sys.Output, root: str) -> Vec<Diagnostic> {
     }
     if answer.ok && succeeded(o) { return [] }
     let all = [blood_diagnostic(d) for d in answer.diagnostics]
-    let own = [d.clone() for d in all if !(d.path ?? "").starts_with("${GLUE}/")]
+    let own = [d.clone() for d in all if !(d.path ?? "").starts_with("${GLUE}/") && !(d.path ?? "").starts_with("${DEV_GLUE}/")]
     let out = if own.len() > 0u64 { own } else { all }
     if out.len() == 0 {
         let code = if answer.error == "" { "blood_failed" } else { "blood:${answer.error}" }

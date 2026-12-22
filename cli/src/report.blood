@@ -36,6 +36,14 @@ pub struct Probe {
     pub blocks: str
 }
 
+/// One test that `test` ran.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TestResult {
+    pub name: str
+    /// `passed`, `failed` or `refused`: it does not compile. The last two have a diagnostic.
+    pub status: str
+}
+
 /// Every verb prints these fields, empty where they do not apply, so a reader needs one shape.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Report {
@@ -48,6 +56,8 @@ pub struct Report {
     /// The library `build` made.
     pub artifact: Option<str> = .None
     pub probes: Vec<Probe> = []
+    /// What `test` ran.
+    pub tests: Vec<TestResult> = []
     /// Text a verb exists to print: a guide topic, help, or what Godot printed.
     pub output: str = ""
     pub diagnostics: Vec<Diagnostic> = []
@@ -120,6 +130,7 @@ pub fn Report.print(r: Report, json: bool, echoed: bool, summary: str) needs { s
     if json { return say("${std.json.encode(r)}\n") }
     if r.output != "" && !echoed { say(r.output) }
     for p in r.probes { say("${p.line()}\n") }
+    for t in r.tests { say("${t.status} ${t.name}\n") }
     for f in r.changed { say("${if r.verb == "gen --check" { "stale" } else { "wrote" }} ${f}\n") }
     for d in r.diagnostics { std.sys.Stdio.eprintln(d.text()) }
     if r.ok && summary != "" { say("${summary}\n") }

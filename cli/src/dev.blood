@@ -1,0 +1,154 @@
+/// `bloodot dev`: runs the game, and after each edit replaces it with a new build in the same state.
+///
+/// The old game plays on until the new one runs. An edit that does not compile, or a build that
+/// does not start, changes nothing on the screen.
+namespace bloodot_cli
+
+/// How often to look for edits, the game's end and Ctrl-C.
+priv const LOOK_NS: u64 = 100_000_000
+
+pub fn dev_in(start: str, scene: str, headless: bool) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Signals
+} fails { Failure } {
+    let p = open_project(start)?
+    let _ = godot_for(p)?
+    let first = scene_path(scene)
+    let signals = try { std.sys.Signals.open([.Int, .Term, .Hup])? } catch {
+        std.sys.IoError { kind, .. } => fail failure(EXIT_FAILED, "io_error", "cannot watch for Ctrl-C: ${kind.message()}", ""),
+    }
+    // At most one game.
+    let games: Vec<bloodot_client.Game> = []
+    let built = ""
+    let seen = ""
+    let exit = loop {
+        let now = source_stamp(p)
+        // Built once the files have stood still, so an editor that saves several is waited for.
+        if now != built && now == seen {
+            built = now.clone()
+            if reload(p.root, first, headless, mut games) { built = source_stamp(p) }
+        }
+        seen = move now
+        if games.len() > 0u64 {
+            if (try { games[0].exited()? } catch { bloodot_client.BridgeError { .. } => .None }) is .Some(end) {
+                drop_games(mut games)
+                if end == (std.sys.Exit.Code { code: 0u8 }) { break EXIT_OK }
+                tell("the game ended with ${end}; it starts again after the next edit")
+            }
+        }
+        let signal = try { std.sys.Signals.wait(signals, .Some(LOOK_NS))? } catch { std.sys.IoError { .. } => .None }
+        if signal is .Some { break EXIT_OK }
+    }
+    for game in move games { bloodot_client.Game.end(move game) }
+    try { std.sys.SignalWatcher.close(move signals)? } catch { std.sys.IoError { .. } => () }
+    exit
+}
+
+/// Changes when a file the game is made from changes. Empty while the files cannot be read, as in
+/// the moment an editor replaces one.
+pub fn source_stamp(p: Project) -> str needs { std.sys.Fs } {
+    try {
+        let paths = source_files(p)?
+        for file in [config.MANIFEST, "workspace.blood"] { paths.push(file.clone()) }
+        let inside: Vec<str> = []
+        walk(p.at("godot"), "", mut inside)?
+        for path in inside { if !is_generated(path) { paths.push("godot/${path}") } }
+        let out = std.bytes.Bytes.new()
+        for path in paths { out.push_str("${path} ${file_stamp(p.at(path))?}\n") }
+        std.enc.hex_32(std.hash.blake3(out.view_of()))
+    } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Builds, and puts the new game in place of the old one. True when bloodot itself changed a file
+/// that [[source_stamp]] looks at.
+priv fn reload(root: str, first: str, headless: bool, mut games: Vec<bloodot_client.Game>) -> bool needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} {
+    let began = std.sys.Clock.now()
+    let report = Report { verb: "dev" }
+    try {
+        // Read again, because `bloodot.toml` may be what changed.
+        let build = dev_build(open_project(root)?, mut report)?
+        replace(build, first, headless, mut games)?
+        tell("running build ${build.hash[0u64..8u64]}, ready in ${(std.sys.Clock.now() - began) / 1_000_000u64} ms")
+    } catch {
+        Failure { diagnostics, .. } => {
+            for d in diagnostics { std.sys.Stdio.eprintln(d.text()) }
+            tell(if games.len() > 0u64 { "the last good build plays on" } else { "waiting for an edit" })
+        },
+    }
+    report.changed.contains("godot/project.godot")
+}
+
+/// What to carry from one game to the next.
+priv struct Carried { scene: str, state: Option<bloodot_client.Snapshot> }
+
+priv fn replace(build: DevBuild, first: str, headless: bool, mut games: Vec<bloodot_client.Game>) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} fails { Failure } {
+    let carried = Carried { scene: first.clone(), state: .None }
+    if games.len() > 0u64 {
+        carried = try { carry(mut games[0], first)? } catch {
+            bloodot_client.BridgeError { code, message } => {
+                tell("the game's state is lost: ${code}: ${message}")
+                Carried { scene: first.clone(), state: .None }
+            },
+        }
+    }
+    let args: Vec<str> = if headless { ["--headless"] } else { [] }
+    let launch = bloodot_client.Launch {
+        project: build.project.clone(), deterministic: false, args, scene: carried.scene.clone(), attached: true,
+    }
+    let started: Result<bloodot_client.Game, bloodot_client.BridgeError> = try bloodot_client.Game.start(launch)
+    match move started {
+        .Err(e) => {
+            // Leaving lets the old game go on from where `carry` stopped it.
+            if games.len() > 0u64 { games[0].client.close() }
+            fail failure(EXIT_ENGINE, e.code, e.message, "")
+        },
+        .Ok(game) => {
+            if bloodot_client.check_build(game.client.hello, build.hash) is .Some(e) { tell("${e.code}: ${e.message}") }
+            if carried.state is .Some(state) { give(mut game, state) }
+            // So that another tool can connect.
+            game.client.close()
+            drop_games(mut games)
+            games.push(move game)
+        },
+    }
+}
+
+/// Stops the old game where it is, and reads its scene and state.
+priv fn carry(mut game: bloodot_client.Game, first: str) -> Carried needs {
+    std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+} fails { bloodot_client.BridgeError } {
+    game.reconnect()?
+    let _ = game.client.step_frames(0u64)?
+    let scene = first.clone()
+    // The current scene stands after the autoloads.
+    for node in game.client.tree("/root", 1u64)?.root.children {
+        let found = game.client.properties(node.path, ["scene_file_path"])?.properties
+        let file = (found.get("scene_file_path") ?? std.json.Value.Null).as_str() ?? ""
+        if file != "" { scene = file }
+    }
+    Carried { scene, state: .Some(game.client.snapshot()?) }
+}
+
+priv fn give(mut game: bloodot_client.Game, state: bloodot_client.Snapshot) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
+} {
+    try {
+        let r = game.client.restore(state)?
+        let lost = ["${s.path} (${s.reason})" for s in state.skipped]
+        let but = if lost.len() > 0u64 { "; not kept: ${std.text.join(lost, ", ")}" } else { "" }
+        let changed = if r.adapted.len() > 0u64 { "; fields changed: ${std.text.join(r.adapted, ", ")}" } else { "" }
+        tell("kept the state of ${r.restored} nodes${changed}${but}")
+    } catch {
+        bloodot_client.BridgeError { code, message } => tell("the game starts afresh: ${code}: ${message}"),
+    }
+}
+
+priv fn drop_games(mut games: Vec<bloodot_client.Game>) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
+    try { while true { bloodot_client.Game.end(games.pop()?) } } catch { std.NotFound => () }
+}
+
+priv fn tell(text: str) needs { std.sys.Stdio } { say("[bloodot] ${text}\n") }

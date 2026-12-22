@@ -50,23 +50,23 @@ pub fn Tally.equal<T: std.Eq + std.Show>(mut t: Tally, got: T, want: T, what: st
     if got == want { t.expect(true, what) } else { t.expect(false, "${what}: got ${got}, not ${want}") }
 }
 
-pub fn Tally.stopped(mut t: Tally, e: bloodot_cli.bridge.BridgeError) needs { std.sys.Stdio } {
+pub fn Tally.stopped(mut t: Tally, e: bloodot_client.BridgeError) needs { std.sys.Stdio } {
     t.expect(false, "stopped by ${e.code}: ${e.message}")
 }
 
-priv fn game(project: str) -> bloodot_cli.bridge.Launch { bloodot_cli.bridge.Launch { project: project.clone() } }
+priv fn game(project: str) -> bloodot_client.Launch { bloodot_client.Launch { project: project.clone() } }
 
 priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
 
 /// The code a request is refused with, or `ok`.
-priv fn refusal(mut c: bloodot_cli.bridge.Client, method: str, params: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn refusal(mut c: bloodot_client.Client, method: str, params: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let _: std.json.Value = c.request(method, json(params))?
         "ok"
     } catch { e => e.code.clone() }
 }
 
-priv fn restore_refusal(mut c: bloodot_cli.bridge.Client, snapshot: bloodot_cli.bridge.Snapshot) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn restore_refusal(mut c: bloodot_client.Client, snapshot: bloodot_client.Snapshot) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let _ = c.restore(snapshot)?
         "ok"
@@ -78,9 +78,9 @@ const TICKER: str = "/root/Main/Ticker"
 const PROBE: str = "/root/Main/Probe"
 
 /// How often the scene's own script saw a physics tick and a frame.
-priv fn calls(mut c: bloodot_cli.bridge.Client) -> (i64, i64) needs {
+priv fn calls(mut c: bloodot_client.Client) -> (i64, i64) needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock
-} fails { bloodot_cli.bridge.BridgeError } {
+} fails { bloodot_client.BridgeError } {
     let p = c.properties(MAIN, ["physics_calls", "process_calls"])?.properties
     let ticks = p.get("physics_calls") ?? std.json.Value.Null
     let frames = p.get("process_calls") ?? std.json.Value.Null

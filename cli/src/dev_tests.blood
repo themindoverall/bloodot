@@ -1,0 +1,55 @@
+/// The mirror project, reading Blood's test report, and what `dev` notices.
+namespace bloodot_cli
+
+priv fn close(move temp: std.r#test.TempDir) needs { std.sys.Fs } {
+    try { std.r#test.TempDir.close(move temp)? } catch { std.sys.IoError { .. } => () }
+}
+
+test "the mirror follows its source and never writes through a link" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer close(move temp)
+        let from = "${temp.path()}/godot"
+        let to = "${temp.path()}/dev"
+        for dir in ["${from}/art", "${from}/.godot", "${from}/_gen", to.clone()] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("${from}/art/a.png", "a")?
+        std.sys.write_text("${from}/project.godot", "one")?
+        mirror(from, to)?
+        assert std.sys.Fs.read_text("${to}/art/a.png")? == "a"
+        assert !is_there("${to}/.godot") && !is_there("${to}/_gen")
+
+        // An editor may replace a link by a file, and Godot writes files of its own.
+        std.sys.Fs.remove("${to}/project.godot")?
+        std.sys.write_text("${to}/project.godot", "stale")?
+        std.sys.write_text("${to}/icon.svg.import", "x")?
+        std.sys.Fs.rename("${from}/art", "${from}/pictures")?
+        mirror(from, to)?
+        assert std.sys.Fs.read_text("${to}/project.godot")? == "one"
+        assert is_there("${to}/pictures/a.png") && is_there("${to}/icon.svg.import")
+        let names = [e.name.clone() for e in std.sys.Fs.list(to)?]
+        assert !names.contains("art") && is_there("${from}/pictures/a.png")
+
+        // A folder of the user's that takes the place of a link's old target stays whole.
+        std.sys.Fs.remove("${to}/pictures")?
+        std.sys.Fs.symlink(temp.path(), "${to}/pictures")?
+        mirror(from, to)?
+        assert is_there("${from}/pictures/a.png") && std.sys.Fs.read_text("${to}/pictures/a.png")? == "a"
+    }
+}
+
+test "blood's test report becomes one status per test and one diagnostic per failure" {
+    let json = """
+{"choices":[
+ {"name":"a.good","refusal":"","observation":{"stop":"Complete","detail":""}},
+ {"name":"a.bad","refusal":"","observation":{"stop":"Failed","detail":"blood failure: assert failed in t:a.bad#1 (tests/src/a.blood:18)\\n1 != 2\\n"}},
+ {"name":"a.trap","refusal":"","observation":{"stop":"Failed","detail":"blood trap: bounds_check in t:a.trap#1 at tests/src/a.blood:39: index 3 out of bounds for len 0\\n"}},
+ {"name":"a.lib","refusal":"","observation":{"stop":"Failed","detail":"blood failure: assert failed in std.test.fail_msg#1 (std/asserts.blood:5)\\n"}},
+ {"name":"a.broken","refusal":"no","observation":null}],
+ "refusals":[{"name":"a.broken","why":"[check] rejected type_mismatch: no at tests/src/a.blood:4:2 (expr 1)"}]}
+"""
+    let tests: Vec<TestResult> = []
+    let found = read_tests(json, "/p", mut tests)?
+    assert std.text.join([t.status.clone() for t in tests], " ") == "passed failed failed failed refused"
+    let places = ["${d.code} ${d.path ?? "-"}:${d.line ?? 0u64}" for d in found]
+    assert std.text.join(places, ", ") == "test_failed tests/src/a.blood:18, test_failed tests/src/a.blood:39, test_failed -:0, blood:type_mismatch tests/src/a.blood:4"
+}

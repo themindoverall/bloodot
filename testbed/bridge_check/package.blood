@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "bridge_check.main"
     deps: [
-        Dep { name: "bloodot_cli" }
+        Dep { name: "bloodot_client" }
         Dep { name: "fixtures" }
     ]
 }

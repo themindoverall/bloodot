@@ -41,6 +41,8 @@ priv struct Server {
     /// Deterministic: the game stands still between steps.
     exact: bool
     lease_ns: u64
+    /// End the game when the first client leaves.
+    once: bool
     listener: i32
     /// The connected client, or -1.
     client: i32
@@ -127,11 +129,14 @@ priv fn configure(build_hash: str) -> Server needs { std.sys.Env, std.sys.Fs, st
     }
     if lease_ms == 0u64 { fail BadConfig { why: "BLOODOT_BRIDGE_LEASE_MS must be a number of milliseconds from 1 to 86400000" } }
 
+    let once = std.sys.Env.var("BLOODOT_BRIDGE_ONCE") ?? "0"
+    if once != "0" && once != "1" { fail BadConfig { why: "BLOODOT_BRIDGE_ONCE must be 0 or 1" } }
+
     let listener = listen(socket)?
     let now = std.sys.Clock.now()
     Server {
         build_hash: build_hash.clone(), nonce, socket, exact: mode == "deterministic", lease_ns: lease_ms * 1_000_000u64,
-        listener, client: -1i32, greeted: false, since: now,
+        once: once == "1", listener, client: -1i32, greeted: false, since: now,
         input: std.bytes.Bytes.new(), scanned: 0u64, output: std.bytes.Bytes.new(), closing: false,
         last_request: now, step: .None, checked: false, held: false, game_paused: false, ended: false,
     }
@@ -425,11 +430,13 @@ priv fn hang_up_socket(mut s: Server) needs { std.sys.Net } {
 }
 
 /// Forgets the client. An interactive game it held goes on; a deterministic one waits for
-/// another client until the lease ends.
-priv fn hang_up(mut s: Server) needs { std.sys.Net, Native } {
+/// another client until the lease ends. With `once`, the game ends.
+priv fn hang_up(mut s: Server) needs { std.sys.Net, Native, bloodot.Raw } {
+    let greeted = s.greeted
     hang_up_socket(mut s)
     s.step = .None
     release(mut s)
+    if s.once && greeted && !s.ended { give_up(mut s, "bridge_orphaned", "its client left") }
 }
 
 // -------- requests --------

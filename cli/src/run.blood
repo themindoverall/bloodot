@@ -27,7 +27,7 @@ pub fn run_game(p: Project, o: RunOptions, echo: bool, mut report: Report) -> u8
         fail failure(EXIT_USAGE, "no_scene", "the scene `${scene}` does not exist", "name a scene inside `godot/`, like `scenes/main.tscn`")
     }
     let _ = build(p, o.release, mut report)?
-    import_assets(p)?
+    import_assets(p, p.at("godot"), ".bloodot/import.stamp")?
 
     let args: Vec<str> = ["--path", p.at("godot")]
     if o.headless { args.push("--headless") }
@@ -47,31 +47,50 @@ pub fn scene_path(scene: str) -> str {
 }
 
 /// Runs Godot's importer when an asset changed since the last time. Running a game does not
-/// import, so on a fresh clone every texture would be missing.
-priv fn import_assets(p: Project) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
-    let stamp_file = p.at(".bloodot/import.stamp")
+/// import, so on a fresh clone every texture would be missing. `project` is `godot/` or the dev
+/// project that mirrors it, each with a cache and so a stamp of its own.
+pub fn import_assets(p: Project, project: str, stamp_name: str) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let stamp_file = p.at(stamp_name)
     let stamp = try { asset_stamp(p.at("godot"))? } catch { std.sys.IoError { .. } => fail cannot("read", "godot") }
     // Deleting Godot's cache deletes the imported assets with it.
-    if is_there(p.at("godot/.godot/uid_cache.bin")) && (std.sys.Fs.read_text(stamp_file) ?? "") == stamp { return }
-    let o = capture("godot", ["--headless", "--path", p.at("godot"), "--import"], p.root, 600)?
+    if is_there("${project}/.godot/uid_cache.bin") && (std.sys.Fs.read_text(stamp_file) ?? "") == stamp { return }
+    let o = capture("godot", ["--headless", "--path", project.clone(), "--import"], p.root, 600)?
     if !succeeded(o) {
         fail failure(EXIT_ENGINE, "import_failed", "Godot could not import the project's assets: ${both(o)}", "run `godot --headless --path godot --import` to see it alone")
     }
     try { std.sys.write_text(stamp_file, stamp)? } catch { std.sys.IoError { .. } => fail cannot("write", stamp_file) }
 }
 
-/// Changes when a file that Godot might import is added, removed or edited. Leaves out what
+/// Changes when Godot has something to import: a file added, removed or edited. Leaves out what
 /// bloodot generates and the sidecar files the importer writes itself.
 pub fn asset_stamp(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let paths: Vec<str> = []
     walk(dir, "", mut paths)?
     let out = std.bytes.Bytes.new()
     for path in paths {
-        if path.starts_with("_gen/") || path.ends_with(".import") || path.ends_with(".uid") { continue }
-        let s = std.sys.Fs.stat("${dir}/${path}")?
-        out.push_str("${path} ${s.len} ${s.modified.ns}\n")
+        if is_generated(path) { continue }
+        let file = "${dir}/${path}"
+        out.push_str("${path} ")
+        if path.ends_with(".gd") {
+            // The importer also lists the classes that scripts name.
+            for line in (std.sys.Fs.read_text(file) ?? "").lines() {
+                if line.starts_with("class_name") || line.starts_with("extends") || line.starts_with("@") { out.push_str(line) }
+            }
+        } else if !path.ends_with(".tscn") && !path.ends_with(".tres") {
+            // Godot reads scenes and resources as they are; only their being there matters.
+            out.push_str(file_stamp(file)?)
+        }
+        out.push_byte(10u8)
     }
     "blake3:${std.enc.hex_32(std.hash.blake3(out.view_of()))}"
+}
+
+/// Whether `path`, inside `godot/`, is written by bloodot or by Godot's importer.
+pub fn is_generated(path: str) -> bool { path.starts_with("_gen/") || path.ends_with(".import") || path.ends_with(".uid") }
+
+pub fn file_stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    "${s.len} ${s.modified.ns}"
 }
 
 /// How Godot's process ended.

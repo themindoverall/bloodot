@@ -8,7 +8,7 @@ pub fn build_in(start: str, release: bool, mut report: Report) -> u8 needs { std
 
 pub fn build(p: Project, release: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
     let _ = sync(p, false, mut report)?
-    let library = "godot/_gen/bin/${godot.library_name(std.os.target())}"
+    let library = "godot/_gen/bin/${godot.library_name(std.os.target(), "")}"
     try { std.sys.Fs.make_dir_all(p.at("godot/_gen/bin"))? } catch { std.sys.IoError { .. } => fail cannot("write", "godot/_gen/bin") }
     let args: Vec<str> = ["--json", "build", GLUE, "--emit", "cdylib", "-o", library.clone()]
     if release { args.push("--release") }

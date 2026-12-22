@@ -17,6 +17,8 @@ pub fn files(name: str) -> Vec<File> {
         File { path: "game/package.blood", text: GAME_PACKAGE },
         File { path: "game/src/ball.blood", text: GAME },
         File { path: "game/src/ball_tests.blood", text: GAME_TESTS },
+        File { path: "tests/package.blood", text: TESTS_PACKAGE },
+        File { path: "tests/src/main_tests.blood", text: TESTS },
         File { path: "godot/project.godot", text: bloodot_cli.godot.apply(PROJECT_GODOT, bloodot_cli.godot.settings(c)) },
         File { path: "godot/scenes/main.tscn", text: MAIN_SCENE },
     ]
@@ -33,7 +35,10 @@ priv fn manifest(c: bloodot_cli.config.Config) -> str {
 pub const WORKSPACE: str = r#"// glue/ and the folders in .bloodot/ are written by `bloodot sync`. Blood cannot load this workspace
 // without them, so on a fresh clone run that first.
 Workspace {
-    members: ["sim", "game", "glue", ".bloodot/runtime", ".bloodot/gd"]
+    members: [
+        "sim", "game", "tests", "glue",
+        ".bloodot/bloodot", ".bloodot/gd", ".bloodot/bridge", ".bloodot/client", ".bloodot/dev_glue",
+    ]
 }
 "#
 
@@ -57,7 +62,7 @@ Package {
 pub const SIM: str = r#"/// Motion between two walls.
 namespace sim.bounce
 
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Mover {
     pub x: f64
     /// Units per second; negative moves left.
@@ -109,7 +114,8 @@ pub enum Signals {
     Bounced { count: i64 }
 }
 
-@derive(bloodot.Class)
+// `std.Json` lets tests read this state, and lets `bloodot dev` keep it over a restart.
+@derive(bloodot.Class, std.Json)
 @bloodot.Class(name: "Ball", base: "Node2D")
 pub struct Ball {
     /// Units per second. Set it in the Godot inspector.
@@ -174,6 +180,34 @@ test "a ball crosses the screen and bounces once" {
     }
     assert bounces == 1 && ball.get_bounces() == 1
     assert ball.mover.velocity < 0.0
+}
+"#
+
+pub const TESTS_PACKAGE: str = r#"// Tests that play the whole game in Godot. `bloodot test` runs them.
+Package {
+    name: "tests"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodot_client" }
+        Dep { name: "game" }
+    ]
+}
+"#
+
+pub const TESTS: str = r#"namespace tests
+
+const BALL: str = "/root/Main/Ball"
+
+@tag("godot")
+test "the ball bounces off the right wall" {
+    provide { std.sys.Host } {
+        bloodot_client.play { mut g =>
+            // One second: from the middle, the wall is 544 units away.
+            let _ = g.client.step_ticks(60u64)?
+            let ball: game.ball.Ball = g.client.state(BALL)?
+            assert ball.mover.bounces == 1 && ball.mover.velocity < 0.0
+        }?
+    }
 }
 "#
 

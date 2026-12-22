@@ -9,8 +9,30 @@ pub const BLOOD_SECONDS: u64 = 600
 pub fn generate(
     root: str, game: str, out: str, bridge_hash: Option<str>, check: bool, mut report: Report,
 ) -> u8 needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    if !check { ensure_loadable(root, out)? }
+    let classes = discover(root, game, mut report)?
+    write_glue(root, game, out, classes, bridge_hash, check, mut report)?
+    if check && report.changed.len() > 0 {
+        fail failure(EXIT_FAILED, "stale_glue", "`${std.path.normalize(out)}` is out of date", "run the same `bloodot gen` without --check")
+    }
+    EXIT_OK
+}
+
+/// The Godot classes of the package `game`.
+pub fn discover(root: str, game: str, mut report: Report) -> Vec<gen.ClassInfo> needs { std.sys.Process } fails { Failure } {
+    let classes = try { gen.discover(game, definitions(root, game)?)? } catch {
+        Failure { exit, diagnostics } => fail Failure { exit, diagnostics },
+        e => fail failure(EXIT_FAILED, e.code(), e.message(), ""),
+    }
+    for c in classes { report.classes.push(c.path.clone()) }
+    classes
+}
+
+pub fn write_glue(
+    root: str, game: str, out: str, classes: [gen.ClassInfo], bridge_hash: Option<str>, check: bool, mut report: Report,
+) needs { std.sys.Fs } fails { Failure } {
     let glue = std.path.normalize(out)
-    let dir = if root == "" { glue.clone() } else { "${root}/${glue}" }
+    let dir = glue_dir(root, out)
     let package = gen.package_name(glue)
     let bridge: Option<gen.Bridge> = match bridge_hash {
         .None => .None,
@@ -18,13 +40,6 @@ pub fn generate(
             e => fail failure(EXIT_USAGE, e.code(), e.message(), ""),
         },
     }
-    if !check { ensure_loadable(dir, package)? }
-    let names = definitions(root, game)?
-    let classes = try { gen.discover(game, names)? } catch {
-        e => fail failure(EXIT_FAILED, e.code(), e.message(), ""),
-    }
-    for c in classes { report.classes.push(c.path.clone()) }
-
     let files = [
         ("package.blood", gen.manifest(package, game, bridge is .Some)),
         ("src/glue.blood", gen.render(package, classes, bridge)),
@@ -37,15 +52,18 @@ pub fn generate(
         }
         report.changed.push("${glue}/${f.0}")
     }
-    if check && report.changed.len() > 0 {
-        fail failure(EXIT_FAILED, "stale_glue", "`${glue}` is out of date", "run the same `bloodot gen` without --check")
-    }
-    EXIT_OK
+}
+
+priv fn glue_dir(root: str, out: str) -> str {
+    let glue = std.path.normalize(out)
+    if root == "" { glue } else { "${root}/${glue}" }
 }
 
 /// Blood refuses a whole workspace when a member folder is missing, and `blood map` needs the
 /// workspace. On a clean checkout this writes an empty glue package for it to load.
-priv fn ensure_loadable(dir: str, package: str) needs { std.sys.Fs } fails { Failure } {
+pub fn ensure_loadable(root: str, out: str) needs { std.sys.Fs } fails { Failure } {
+    let dir = glue_dir(root, out)
+    let package = gen.package_name(std.path.normalize(out))
     try {
         std.sys.Fs.make_dir_all("${dir}/src")?
         if !std.sys.Fs.exists("${dir}/package.blood")? {

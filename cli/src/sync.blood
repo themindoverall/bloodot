@@ -4,6 +4,8 @@ namespace bloodot_cli
 /// The packages of every project.
 pub const GAME: str = "game"
 pub const GLUE: str = "glue"
+/// Glue with the dev bridge in it, for `test` and `dev`. Never what `build` compiles.
+pub const DEV_GLUE: str = ".bloodot/dev_glue"
 
 /// [[sync]] for the project around the folder `start`.
 pub fn sync_in(start: str, upgrade: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
@@ -11,17 +13,32 @@ pub fn sync_in(start: str, upgrade: bool, mut report: Report) -> u8 needs { std.
 }
 
 pub fn sync(p: Project, upgrade: bool, mut report: Report) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
-    let runtime = runtime_files(runtime_home()?)?
+    let _ = sync_build(p, upgrade, mut report)?
+    EXIT_OK
+}
+
+/// What a sync settled: the lock, and the build hash it wrote into the dev glue.
+pub struct Synced {
+    pub lock: config.Lock
+    pub hash: str
+    /// The version of the Godot on this machine; empty without one.
+    pub godot: str
+}
+
+pub fn sync_build(p: Project, upgrade: bool, mut report: Report) -> Synced needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let home = runtime_home()?
+    let parts = runtime_parts(home)?
     let here = config.Lock {
         blood: blood_version(p.root)?,
-        // Once the bindings exist only `run` needs Godot, so a machine without it can check and build.
+        // Once the bindings exist only `run`, `test` and `dev` need Godot, so a machine without it can check and build.
         godot: try { godot_version(p.root)? } catch { _ => "" },
-        runtime: runtime_hash(runtime),
+        runtime: runtime_hash(parts),
     }
-    let lock = settle_lock(p, here, upgrade)?
+    let lock = settle_lock(p, here, upgrade, is_there("${home}/.git"))?
+    check_members(p)?
 
-    put_runtime(p.root, runtime, mut report.changed)?
-    put(p.root, "godot/${godot.EXTENSION}", godot.extension_file(p.config.godot), mut report.changed)?
+    for part in parts { put_part(p.root, part, mut report.changed)? }
+    put(p.root, "godot/${godot.EXTENSION}", godot.extension_file(p.config.godot, ""), mut report.changed)?
     let project_file = "godot/project.godot"
     let current = try { std.sys.Fs.read_text(p.at(project_file))? } catch {
         _ => fail failure(EXIT_USAGE, "no_godot_project", "cannot read `${project_file}`", "restore it from version control: it belongs to you, so bloodot does not replace it"),
@@ -32,18 +49,82 @@ pub fn sync(p: Project, upgrade: bool, mut report: Report) -> u8 needs { std.sys
     put(p.root, list_file, godot.with_extension_listed(list), mut report.changed)?
 
     sync_bindings(p, here, mut report)?
-    sync_glue(p, mut report)?
+    let hash = build_hash(p, lock)?
+    ensure_loadable(p.root, GLUE)?
+    ensure_loadable(p.root, DEV_GLUE)?
+    lock_packages(p, upgrade, mut report.changed)?
+    sync_glue(p, hash, mut report)?
     put(p.root, config.LOCK, lock.render(), mut report.changed)?
-    EXIT_OK
+    Synced { lock, hash, godot: here.godot.clone() }
 }
 
-/// The lock to write: the committed one, completed with versions it did not know yet.
-priv fn settle_lock(p: Project, here: config.Lock, upgrade: bool) -> config.Lock needs { std.sys.Fs } fails { Failure } {
+/// Names what the game's library is made from: the tools, the runtime and the project's own code.
+/// Not the tests, which are no part of the library, nor `godot/`, which a game reads as it runs.
+pub fn build_hash(p: Project, lock: config.Lock) -> str needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let all = std.bytes.Bytes.new()
+    all.push_str("${lock.render()}${program_hash()}\n")
+    try {
+        for path in source_files(p)? {
+            let bytes = std.sys.Fs.read(p.at(path))?
+            all.push_str("${path}\n${bytes.len()}\n")
+            all.push_bytes(bytes)
+        }
+    } catch { std.sys.IoError { .. } => fail cannot("read", p.root) }
+    std.enc.hex_32(std.hash.blake3(all.view_of()))[0u64..32u64].clone()
+}
+
+/// The project's own files that [[build_hash]] covers, sorted.
+pub fn source_files(p: Project) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    for e in std.sys.Fs.list(p.root)? {
+        if e.kind != std.sys.FileKind.Dir || e.name.starts_with(".") || e.name == GLUE || e.name == "godot" || e.name == "tests" { continue }
+        walk(p.root, e.name, mut paths)?
+    }
+    paths.sort()
+    [path.clone() for path in paths if is_source(path)]
+}
+
+priv fn is_source(path: str) -> bool {
+    path.ends_with(".blood") && !path.ends_with("_tests.blood") || path.ends_with(".c") || path.ends_with(".h")
+}
+
+/// The bridge and its client use Blood's `jsonrpc`, which Blood wants in `package.lock`. That file
+/// may hold the user's packages too, so Blood itself edits it.
+priv fn lock_packages(p: Project, upgrade: bool, mut changed: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let file = p.at("package.lock")
+    let before = std.sys.Fs.read_text(file) ?? ""
+    if before.contains("\"jsonrpc\"") && !upgrade { return }
+    let o = capture("blood", ["pkg", "lock"], p.root, 120)?
+    if !succeeded(o) {
+        fail failure(EXIT_TOOLCHAIN, "packages_not_locked", "`blood pkg lock` failed: ${both(o)}", "the first time, Blood may have to download its own packages; check the network and run it again")
+    }
+    if (std.sys.Fs.read_text(file) ?? "") != before { changed.push("package.lock") }
+}
+
+/// A project made by an older bloodot does not list every package this one needs. `workspace.blood`
+/// is the user's, so this says what to add.
+priv fn check_members(p: Project) needs { std.sys.Fs } fails { Failure } {
+    let text = std.sys.Fs.read_text(p.at("workspace.blood")) ?? ""
+    let missing: Vec<str> = []
+    for dir in [RUNTIME_DIR, ".bloodot/bridge", ".bloodot/client", BINDINGS_DIR, GLUE, DEV_GLUE] {
+        if !text.contains("\"${dir}\"") { missing.push("\"${dir}\"") }
+    }
+    if missing.len() == 0u64 { return }
+    let d = diagnostic("missing_member", "`workspace.blood` does not list every folder bloodot writes", "add ${std.text.join(missing, ", ")} to `members`")
+    d.path = .Some("workspace.blood")
+    fail Failure { exit: EXIT_USAGE, diagnostics: [d] }
+}
+
+/// The lock to write: the committed one, completed with versions it did not know yet. A bloodot in
+/// a repository of its own is being worked on, so its runtime may change without asking.
+priv fn settle_lock(p: Project, here: config.Lock, upgrade: bool, checkout: bool) -> config.Lock needs { std.sys.Fs } fails { Failure } {
     let path = p.at(config.LOCK)
     if !is_there(path) { return here.clone() }
     let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail cannot("read", path) }
     let locked = try { config.parse_lock(text)? } catch { e => fail config_failure(e, config.LOCK) }
-    let drift = locked.drift(here)
+    let compared = here.clone()
+    if checkout { compared.runtime = locked.runtime.clone() }
+    let drift = locked.drift(compared)
     if drift.len() > 0u64 && !upgrade {
         let d = diagnostic(
             "version_drift", "this machine does not match `bloodot.lock`: ${std.text.join(drift, "; ")}",
@@ -60,11 +141,34 @@ priv fn settle_lock(p: Project, here: config.Lock, upgrade: bool) -> config.Lock
     }
 }
 
+/// Stands for the sources and for the glue made from them, so that glue somebody edited or
+/// deleted is written again.
+priv fn glue_stamp(p: Project, hash: str) -> str needs { std.sys.Fs } {
+    let all = std.bytes.Bytes.new()
+    all.push_str(hash)
+    for dir in [GLUE, DEV_GLUE] {
+        for file in ["package.blood", "src/glue.blood"] { all.push_str("\n${std.sys.Fs.read_text(p.at("${dir}/${file}")) ?? ""}") }
+    }
+    std.enc.hex_32(std.hash.blake3(all.view_of()))
+}
+
 /// Generates the glue. Code that does not compile can hide a class from `blood map`, so when
 /// that step fails the compiler's own findings are the better answer.
-priv fn sync_glue(p: Project, mut report: Report) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+priv fn sync_glue(p: Project, hash: str, mut report: Report) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    // Reading the game's definitions is the slow part, and the same sources give the same glue.
+    let stamp_file = p.at(".bloodot/glue.stamp")
+    let stamp = (std.sys.Fs.read_text(stamp_file) ?? "").lines()
+    if stamp.len() > 0u64 && stamp[0] == glue_stamp(p, hash) {
+        for class in stamp[1u64..stamp.len()] { report.classes.push(class.clone()) }
+        return
+    }
     try {
-        let _ = generate(p.root, GAME, GLUE, .None, false, mut report)?
+        let classes = discover(p.root, GAME, mut report)?
+        write_glue(p.root, GAME, GLUE, classes, .None, false, mut report)?
+        write_glue(p.root, GAME, DEV_GLUE, classes, .Some(hash.clone()), false, mut report)?
+        let lines: Vec<str> = [glue_stamp(p, hash)]
+        for c in classes { lines.push(c.path.clone()) }
+        try { std.sys.write_text(stamp_file, std.text.join(lines, "\n"))? } catch { std.sys.IoError { .. } => fail cannot("write", stamp_file) }
     } catch {
         Failure { exit, diagnostics } => {
             let problems = check_game(p.root, [GAME]) ?? []

@@ -1,9 +1,15 @@
-/// Finding a project, reading its manifest, and the runtime library copied into it.
+/// Finding a project, reading its manifest, and the packages bloodot copies into it.
 namespace bloodot_cli
 
 /// Where the runtime library stands inside a project. Blood loads a package with C code only as
 /// a member of the same workspace, so every project holds its own copy.
-pub const RUNTIME_DIR: str = ".bloodot/runtime"
+pub const RUNTIME_DIR: str = ".bloodot/bloodot"
+
+/// The packages of this repository that every project holds a copy of: where each is here, and
+/// where it stands in a project. Only dev glue uses the bridge, and only tests use the client.
+priv const PARTS: [(str, str); 3] = [
+    ("bloodot", RUNTIME_DIR), ("bridge", ".bloodot/bridge"), ("client", ".bloodot/client"),
+]
 
 pub struct Project {
     /// The folder holding `bloodot.toml`, as an absolute path.
@@ -64,18 +70,18 @@ pub fn put(root: str, relative: str, text: str, mut changed: Vec<str>) needs { s
 
 pub struct RuntimeFile { pub path: str, pub bytes: Vec<u8> }
 
-/// Finds the runtime library this bloodot came with: `$BLOODOT_HOME/bloodot`, or a `bloodot`
-/// package beside the program or in a folder above it.
+/// Finds the packages this bloodot came with: in `$BLOODOT_HOME`, or beside the program or in a
+/// folder above it.
 pub fn runtime_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
     if std.sys.Env.var_non_empty("BLOODOT_HOME") is .Some(home) {
-        if is_runtime("${home}/bloodot") { return "${home}/bloodot" }
-        fail failure(EXIT_TOOLCHAIN, "no_runtime", "`$$BLOODOT_HOME` is `${home}`, which holds no `bloodot` package", "point it at a checkout of the Bloodot repository, or unset it")
+        if is_runtime(home) { return home }
+        fail failure(EXIT_TOOLCHAIN, "no_runtime", "`$$BLOODOT_HOME` is `${home}`, which does not hold the packages of this bloodot", "point it at a checkout of the Bloodot repository, or unset it")
     }
     let program = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } => "" }
     let found = loop (at: str = program) {
         let up = std.path.parent(at) ?? at
         if up == at || up == "" { break Option<str>.None }
-        if is_runtime("${up}/bloodot") { break Option.Some("${up}/bloodot") }
+        if is_runtime(up) { break Option.Some(up) }
         continue(up)
     }
     match move found {
@@ -87,18 +93,30 @@ pub fn runtime_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
     }
 }
 
-priv fn is_runtime(dir: str) -> bool needs { std.sys.Fs } {
-    is_there("${dir}/package.blood") && is_there("${dir}/src/glue.blood") && is_there("${dir}/gd/engine.blood")
+priv fn is_runtime(home: str) -> bool needs { std.sys.Fs } {
+    for file in ["bloodot/src/glue.blood", "bloodot/gd/engine.blood", "bridge/package.blood", "client/package.blood"] {
+        if !is_there("${home}/${file}") { return false }
+    }
+    true
 }
 
-/// Every file of the runtime library but its tests, sorted by path.
-pub fn runtime_files(home: str) -> Vec<RuntimeFile> needs { std.sys.Fs } fails { Failure } {
+/// One package to copy: its folder in a project, and its files.
+pub struct Part { pub dir: str, pub files: Vec<RuntimeFile> }
+
+pub fn runtime_parts(home: str) -> Vec<Part> needs { std.sys.Fs } fails { Failure } {
+    let out: Vec<Part> = []
+    for part in PARTS { out.push(Part { dir: part.1.clone(), files: runtime_files("${home}/${part.0}")? }) }
+    out
+}
+
+/// Every file of the package in `folder` but its tests, sorted by path.
+pub fn runtime_files(folder: str) -> Vec<RuntimeFile> needs { std.sys.Fs } fails { Failure } {
     let paths: Vec<str> = []
-    try { walk(home, "", mut paths)? } catch { std.sys.IoError { .. } => fail cannot("read", home) }
+    try { walk(folder, "", mut paths)? } catch { std.sys.IoError { .. } => fail cannot("read", folder) }
     let out: Vec<RuntimeFile> = []
     for p in paths {
         if p.ends_with("_tests.blood") { continue }
-        let bytes = try { std.sys.Fs.read("${home}/${p}")? } catch { std.sys.IoError { .. } => fail cannot("read", "${home}/${p}") }
+        let bytes = try { std.sys.Fs.read("${folder}/${p}")? } catch { std.sys.IoError { .. } => fail cannot("read", "${folder}/${p}") }
         out.push(RuntimeFile { path: p.clone(), bytes })
     }
     out
@@ -115,39 +133,47 @@ pub fn walk(root: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails {
     }
 }
 
-pub fn runtime_hash(files: [RuntimeFile]) -> str {
+pub fn runtime_hash(parts: [Part]) -> str {
     let all = std.bytes.Bytes.new()
-    for f in files {
-        all.push_str("${f.path}\n${f.bytes.len()}\n")
-        all.push_bytes(f.bytes)
+    for part in parts {
+        for f in part.files {
+            all.push_str("${part.dir}/${f.path}\n${f.bytes.len()}\n")
+            all.push_bytes(f.bytes)
+        }
     }
     "blake3:${std.enc.hex_32(std.hash.blake3(all.view_of()))}"
 }
 
-/// Makes the project's copy equal to `files`. bloodot owns that folder, so a file the library no
-/// longer has is removed.
-pub fn put_runtime(root: str, files: [RuntimeFile], mut changed: Vec<str>) needs { std.sys.Fs } fails { Failure } {
-    let dir = "${root}/${RUNTIME_DIR}"
-    let touched = false
+/// Makes the folder `relative` of a project, which bloodot owns and may delete files in, and
+/// returns its path. Through a link those would be files of whatever it points at.
+pub fn own_folder(root: str, relative: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let dir = "${root}/${relative}"
     try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
-    // Through a link, the clean-up below would delete files of whatever it points at.
     let real = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => fail cannot("read", dir) }
     if real != dir {
         fail failure(
-            EXIT_USAGE, "runtime_is_link", "`${RUNTIME_DIR}` leads to `${real}`, outside the place bloodot manages",
+            EXIT_USAGE, "runtime_is_link", "`${relative}` leads to `${real}`, outside the place bloodot manages",
             "remove the link; to use another runtime library, set `BLOODOT_HOME` to its checkout",
         )
     }
+    dir
+}
+
+/// Makes the project's copy equal to `part`. bloodot owns that folder, so a file the package no
+/// longer has is removed.
+pub fn put_part(root: str, part: Part, mut changed: Vec<str>) needs { std.sys.Fs } fails { Failure } {
+    let dir = own_folder(root, part.dir)?
+    let touched = false
     try {
         let present: Vec<str> = []
         walk(dir, "", mut present)?
         for p in present {
-            if !holds(files, p) {
+            if !holds(part.files, p) {
                 std.sys.Fs.remove("${dir}/${p}")?
                 touched = true
             }
         }
-        for f in files {
+        for f in part.files {
             let path = "${dir}/${f.path}"
             if present.contains(f.path) && std.sys.Fs.read(path)? == f.bytes { continue }
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir)?
@@ -155,7 +181,7 @@ pub fn put_runtime(root: str, files: [RuntimeFile], mut changed: Vec<str>) needs
             touched = true
         }
     } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
-    if touched { changed.push(RUNTIME_DIR.clone()) }
+    if touched { changed.push(part.dir.clone()) }
 }
 
 priv fn holds(files: [RuntimeFile], path: str) -> bool {
