@@ -103,7 +103,8 @@ priv fn launch(options: Play, project: str, run: str) -> Launch needs { std.sys.
         // Godot names the objects that leak only when it is verbose.
         args: ["--headless", "--verbose"],
         once: true, base: run.clone(), log: "${run}/${name}.log",
-        env: [("XDG_DATA_HOME", "${run}/${name}.data")],
+        // Where Godot puts `user://`.
+        env: [(if std.os.target() is .Windows { "APPDATA" } else { "XDG_DATA_HOME" }, "${run}/${name}.data")],
     }
 }
 

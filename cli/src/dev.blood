@@ -14,7 +14,10 @@ pub fn dev_in(start: str, scene: str, headless: bool) -> u8 needs {
     let p = open_project(start)?
     let _ = godot_for(p)?
     let first = scene_path(scene)
-    let signals = try { std.sys.Signals.open([.Int, .Term, .Hup])? } catch {
+    // `Quit` is Ctrl-Break on Windows. Elsewhere it is left to ask for a core dump.
+    let ends: Vec<std.sys.Signal> = [.Int, .Term, .Hup]
+    if std.os.target() is .Windows { ends.push(.Quit) }
+    let signals = try { std.sys.Signals.open(ends)? } catch {
         std.sys.IoError { kind, .. } => fail failure(EXIT_FAILED, "io_error", "cannot watch for Ctrl-C: ${kind.message()}", ""),
     }
     // At most one game.
@@ -119,7 +122,7 @@ priv fn replace(build: DevBuild, first: str, headless: bool, mut games: Vec<bloo
 
 /// Stops the old game where it is, and reads its scene and state.
 priv fn carry(mut game: bloodot_client.Game, first: str) -> Carried needs {
-    std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+    std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
 } fails { bloodot_client.BridgeError } {
     game.reconnect()?
     let _ = game.client.step_frames(0u64)?

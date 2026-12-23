@@ -1,6 +1,6 @@
 /// The dev build: the game with the bridge in it, in a Godot project of its own.
 ///
-/// That project is a folder of links into `godot/`, with its own `_gen/` and import cache. So a
+/// That project is a folder of links into `godot/` (see [[mirror]] for Windows), with its own `_gen/` and import cache. So a
 /// test never replaces the library that `build` made, which must hold no bridge, and never
 /// disturbs a game or an editor that has `godot/` open.
 namespace bloodot_cli
@@ -27,9 +27,9 @@ pub fn dev_build(p: Project, mut report: Report) -> DevBuild needs { std.sys.Env
         mirror(p.at("godot"), project)?
     } catch { std.sys.IoError { .. } => fail cannot("write", DEV_PROJECT) }
 
-    let args = ["--json", "build", "dev_glue", "--emit", "cdylib", "-o", "${DEV_PROJECT}/_gen/bin/${library}"]
-    let problems = blood_problems(capture("blood", args, p.root, BLOOD_SECONDS)?, p.root)
-    if problems.len() > 0u64 { fail Failure { exit: EXIT_FAILED, diagnostics: problems } }
+    let output = "${DEV_PROJECT}/_gen/bin/${library}"
+    // An edit that is undone makes the library that the running game has open.
+    build_library(p, ["--json", "build", "dev_glue", "--emit", "cdylib", "-o", output.clone()], output)?
     // The glue holds a hash of the source as it was before the compiler read it.
     if build_hash(p, lock)? != hash {
         fail failure(EXIT_FAILED, "sources_changed", "the game's code changed while it was being built", "run it again")
@@ -41,7 +41,13 @@ pub fn dev_build(p: Project, mut report: Report) -> DevBuild needs { std.sys.Env
     put(project, ".godot/extension_list.cfg", godot.with_extension_listed(list), mut quiet)?
     try {
         // A running game keeps the library it has loaded, also after its file is gone.
-        for e in std.sys.Fs.list(bin)? { if e.name != library { std.sys.Fs.remove_tree("${bin}/${e.name}")? } }
+        for e in std.sys.Fs.list(bin)? {
+            if e.name == library { continue }
+            try { std.sys.Fs.remove_tree("${bin}/${e.name}")? } catch {
+                // Windows does not delete a library in use. A later build does.
+                std.sys.IoError { kind, path } => if !(std.os.target() is .Windows) { fail std.sys.IoError { kind, path } },
+            }
+        }
     } catch { std.sys.IoError { .. } => fail cannot("write", DEV_PROJECT) }
     import_assets(p, project, ".bloodot/dev/import.stamp")?
     DevBuild { project, hash }
@@ -49,7 +55,10 @@ pub fn dev_build(p: Project, mut report: Report) -> DevBuild needs { std.sys.Env
 
 /// Links every entry of the folder `from` into `to`, but for what each project has of its own.
 /// `to` belongs to bloodot; nothing is ever deleted through a link.
-pub fn mirror(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+///
+/// Windows lets every user link folders, as junctions, but not files. There the files that stand
+/// directly in `from`, such as `project.godot`, are copied.
+pub fn mirror(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let names: Vec<str> = []
     for e in std.sys.Fs.list(from)? {
         if e.name == ".godot" || e.name == "_gen" { continue }
@@ -57,16 +66,44 @@ pub fn mirror(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError }
         let target = "${from}/${e.name}"
         let link = "${to}/${e.name}"
         if link_target(link) == target { continue }
+        if std.os.target() is .Windows && !is_folder(target) {
+            let bytes = std.sys.Fs.read(target)?
+            if link_target(link) == "" && !is_folder(link) && is_there(link) && std.sys.Fs.read(link)? == bytes { continue }
+            std.sys.Fs.remove_tree(link)?
+            std.sys.Fs.write(link, bytes)?
+            continue
+        }
         std.sys.Fs.remove_tree(link)?
-        std.sys.Fs.symlink(target, link)?
+        link_folder(target, link)?
     }
     for e in std.sys.Fs.list(to)? {
+        if names.contains(e.name) || e.name == ".godot" || e.name == "_gen" { continue }
         // What is no link was written by Godot, such as a sidecar file of the importer.
-        if !names.contains(e.name) && link_target("${to}/${e.name}") != "" { std.sys.Fs.remove("${to}/${e.name}")? }
+        let ours = link_target("${to}/${e.name}") != ""
+        let copied = std.os.target() is .Windows && e.kind == std.sys.FileKind.File && !is_generated(e.name)
+        if ours || copied { std.sys.Fs.remove("${to}/${e.name}")? }
     }
+}
+
+/// Makes `link` lead to `target`, on Windows a folder.
+pub fn link_folder(target: str, link: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.sys.Fs.symlink(target, link)? }
+    let cmd = std.sys.command("cmd")
+    cmd.raw_win_args = .Some("/d /v:off /s /c \"mklink /J \"${link.replace("/", "\\")}\" \"${target.replace("/", "\\")}\"\"")
+    cmd.timeout_ns = 30u64 * SECOND
+    let o = std.sys.Process.run_status(cmd)?
+    if !succeeded(o) { fail std.sys.io(.Invalid, link) }
+}
+
+/// Whether `path` is a folder or leads to one.
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.list(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
 }
 
 /// Where a link leads; empty for anything else.
 priv fn link_target(path: str) -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.read_link(path)? } catch { std.sys.IoError { .. } => "" }
+    try { forward(std.sys.Fs.read_link(path)?) } catch { std.sys.IoError { .. } => "" }
 }

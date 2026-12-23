@@ -16,11 +16,13 @@ pub fn doctor(project: Option<Project>, mut report: Report) -> u8 needs { std.sy
     tool(mut report, "runtime", move runtime, "", "`new`, `sync`, `check`, `build`, `run`, `test` and `dev`")
 
     // Nothing here needs a virtual display yet, so its absence is not a failure.
-    let xvfb: Result<str, Failure> = try first_line("xvfb-run", ["--help"], cwd)
-    report.probes.push(match xvfb {
-        .Ok(_) => probe("xvfb-run", "ok", "found", ""),
-        .Err(_) => probe("xvfb-run", "missing", "optional", "drawing a game on a machine without a display; `run --headless` works without it"),
-    })
+    if !(std.os.target() is .Windows) {
+        let xvfb: Result<str, Failure> = try first_line("xvfb-run", ["--help"], cwd)
+        report.probes.push(match xvfb {
+            .Ok(_) => probe("xvfb-run", "ok", "found", ""),
+            .Err(_) => probe("xvfb-run", "missing", "optional", "drawing a game on a machine without a display; `run --headless` works without it"),
+        })
+    }
     if project is .Some(p) { writable(p, mut report) } else {
         report.probes.push(probe("project", "skipped", "no bloodot.toml here or above", ""))
     }

@@ -5,11 +5,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 FLAGS=()
 [[ "${1:-}" == "--release" ]] && FLAGS=(--release)
+# What a program and a library are called here. Blood names a program just as `-o` says.
+exe="" so=so
+case "$(uname -s)" in MINGW* | MSYS*) exe=.exe so=dll ;; esac
 mkdir -p .bloodot/release_game/bin testbed/godot/bin testbed/godot_dev/bin
 
 echo "[1/5] Generating the Godot bindings and glue..."
 bindgen/generate.sh
-blood build bloodot_cli.main -o .bloodot/bloodot
+blood pkg fetch
+blood build bloodot_cli.main -o ".bloodot/bloodot$exe"
 .bloodot/bloodot gen fixtures -o testbed/fixtures_glue
 .bloodot/bloodot gen fixtures -o testbed/fixtures_dev_glue --bridge --build-hash testbed-1
 
@@ -34,18 +38,19 @@ retry() {
     return "$out"
 }
 retry blood test & jobs+=($!)
-retry blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so & jobs+=($!)
-retry blood build fixtures_dev_glue --emit cdylib -o testbed/godot_dev/bin/libfixtures_dev.so & jobs+=($!)
-retry blood build fixtures_glue --release --emit cdylib -o .bloodot/release_game/bin/libfixtures.so & jobs+=($!)
-retry blood build bridge_check.main -o .bloodot/bridge_check & jobs+=($!)
+retry blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.$so & jobs+=($!)
+retry blood build fixtures_dev_glue --emit cdylib -o testbed/godot_dev/bin/libfixtures_dev.$so & jobs+=($!)
+retry blood build fixtures_glue --release --emit cdylib -o .bloodot/release_game/bin/libfixtures.$so & jobs+=($!)
+retry blood build bridge_check.main -o ".bloodot/bridge_check$exe" & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 [[ $failed == 0 ]] || exit 1
 
 echo "[4/5] Checking that release glue holds no bridge..."
-for token in BLOODOT_BRIDGE BloodotBridge bloodot_bridge session.hello state.snapshot jsonrpc; do
-    grep -qaF "$token" testbed/godot_dev/bin/libfixtures_dev.so || { echo "dev glue lacks $token, so its absence proves nothing"; exit 1; }
-    if grep -qaF "$token" .bloodot/release_game/bin/libfixtures.so; then echo "release glue contains $token"; exit 1; fi
+# Long texts only: a compiler may turn a comparison with a short one into plain numbers.
+for token in BLOODOT_BRIDGE BloodotBridge bloodot_bridge "send session.hello" "nothing was restored" jsonrpc; do
+    grep -qaF "$token" testbed/godot_dev/bin/libfixtures_dev.$so || { echo "dev glue lacks $token, so its absence proves nothing"; exit 1; }
+    if grep -qaF "$token" .bloodot/release_game/bin/libfixtures.$so; then echo "release glue contains $token"; exit 1; fi
 done
 
 echo "[5/5] Testing in Godot, the bridge, the command line end to end, and the generated bindings..."

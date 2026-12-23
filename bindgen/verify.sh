@@ -36,7 +36,9 @@ echo "  PASS: service_wiring: glue does not hand bloodot.Ptrcall to a game that 
 cp "$root/.bloodot/game.blood" game/src/game.blood
 
 echo "[4/4] Running generated calls in Godot..."
-blood build glue --emit cdylib -o godot/bin/libgd_probe.so
+so=so
+case "$(uname -s)" in MINGW* | MSYS*) so=dll ;; esac
+blood build glue --emit cdylib -o "godot/bin/libgd_probe.$so"
 log="$root/.bloodot/gd.log"
 timeout 60 godot --headless --quit-after 3000 --path godot --script res://verify.gd -- "$@" > "$log" 2>&1 || true
 cat "$log"

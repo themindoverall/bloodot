@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #include "bloodot_c.h"
 #include "bloodot_value.h"
@@ -896,6 +900,16 @@ uint8_t bloodot_bootstrap(
         g_api.fn_print = g_api.variant_get_ptr_utility_function(&print_sn, 2648703342LL);
         gd_sn_destroy(&print_sn);
     }
+
+#ifdef _WIN32
+    /*
+     * Blood's runtime leaves a thread-exit callback registered for the life of the process, so its
+     * DLL must stay loaded. Godot unloads extensions as it quits, and would then crash.
+     */
+    static const char here = 0;
+    HMODULE self;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&here, &self);
+#endif
 
     GDExtensionInitialization *init_out = (GDExtensionInitialization *)(uintptr_t)init_out_ptr;
     init_out->minimum_initialization_level = (GDExtensionInitializationLevel)min_level;

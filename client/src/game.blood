@@ -6,6 +6,11 @@ pub const PID_FILE: str = "pid"
 
 /// A folder only this user can enter, on most systems.
 pub fn runtime_folder() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        // `TEMP` may have been moved to a folder that others can write to; this one is the user's alone.
+        let own = std.sys.Env.var_non_empty("LOCALAPPDATA")
+        return (if own is .Some(dir) { "${dir}/Temp" } else { std.sys.Env.var_non_empty("TEMP") ?? "C:/Windows/Temp" }).replace("\\", "/")
+    }
     std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
 }
 
@@ -84,7 +89,7 @@ pub fn Game.exited(mut g: Game) -> Option<std.sys.Exit> fails { BridgeError } {
 pub fn Game.log(g: Game) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(g.log) ?? "" }
 
 /// Connects again after `g.client.close()`.
-pub fn Game.reconnect(mut g: Game) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+pub fn Game.reconnect(mut g: Game) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
     g.client.close()
     g.client = Client.connect(g.socket, g.nonce, g.client.timeout_ns)?
 }
@@ -153,7 +158,15 @@ priv fn command(launch: Launch, socket: str, nonce: str) -> std.sys.Command need
 pub fn environment(changes: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
     let env: Map<str, str> = Map.new()
     for v in std.sys.Env.vars() { env.insert(v.0.clone(), v.1.clone()) }
-    for v in changes { env.insert(v.0.clone(), v.1.clone()) }
+    for v in changes {
+        // Windows spells one variable in any case, and a program may see either of two.
+        if std.os.target() is .Windows {
+            let name = std.text.lower(v.0)
+            let same = [k.clone() for k in env.keys() if std.text.lower(k) == name]
+            for k in same { let _ = env.remove(k) }
+        }
+        env.insert(v.0.clone(), v.1.clone())
+    }
     ["${name}=${env.get(name) ?? ""}" for name in env.keys()]
 }
 

@@ -37,12 +37,23 @@ pub fn config_failure(e: config.ConfigError, file: str) -> Failure {
 }
 
 priv fn find_root(start: str) -> str needs { std.sys.Fs } fails { Failure } {
-    let dir = try { std.sys.Fs.resolve(start)? } catch { std.sys.IoError { .. } => fail cannot("read", start) }
+    let dir = try { real_path(start)? } catch { std.sys.IoError { .. } => fail cannot("read", start) }
     loop (at: str = dir) {
         if is_there("${at}/${config.MANIFEST}") { break at }
         let up = try { std.path.parent(at)? } catch { std.NotFound => fail no_project(start) }
         if up == at { fail no_project(start) }
         continue(up)
+    }
+}
+
+/// `path` without links, and with `/` between its parts on every system: Windows answers with `\`,
+/// which `std.path` does not take for a separator.
+pub fn real_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { forward(std.sys.Fs.resolve(path)?) }
+
+pub fn forward(path: str) -> str {
+    match std.os.target() {
+        .Windows => path.replace("\\", "/"),
+        _ => path.clone(),
     }
 }
 
@@ -77,7 +88,7 @@ pub fn runtime_home() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
         if is_runtime(home) { return home }
         fail failure(EXIT_TOOLCHAIN, "no_runtime", "`$$BLOODOT_HOME` is `${home}`, which does not hold the packages of this bloodot", "point it at a checkout of the Bloodot repository, or unset it")
     }
-    let program = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } => "" }
+    let program = try { real_path(std.sys.Process.self_path()?)? } catch { std.sys.IoError { .. } => "" }
     let found = loop (at: str = program) {
         let up = std.path.parent(at) ?? at
         if up == at || up == "" { break Option<str>.None }
@@ -149,7 +160,7 @@ pub fn runtime_hash(parts: [Part]) -> str {
 pub fn own_folder(root: str, relative: str) -> str needs { std.sys.Fs } fails { Failure } {
     let dir = "${root}/${relative}"
     try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
-    let real = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => fail cannot("read", dir) }
+    let real = try { real_path(dir)? } catch { std.sys.IoError { .. } => fail cannot("read", dir) }
     if real != dir {
         fail failure(
             EXIT_USAGE, "runtime_is_link", "`${relative}` leads to `${real}`, outside the place bloodot manages",

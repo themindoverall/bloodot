@@ -16,5 +16,7 @@ rm -rf "$alone/bindgen"
 cp -r bindgen "$alone/bindgen"
 echo 'Workspace { members: ["bindgen"] }' > "$alone/workspace.blood"
 root="$PWD"
-(cd "$alone" && blood build bloodot_bindgen.main -o "$root/.bloodot/bindgen")
+exe=""
+case "$(uname -s)" in MINGW* | MSYS*) exe=.exe ;; esac
+(cd "$alone" && blood build bloodot_bindgen.main -o "$root/.bloodot/bindgen$exe")
 .bloodot/bindgen "$api/extension_api.json" -o .bloodot/gd | head -n 1

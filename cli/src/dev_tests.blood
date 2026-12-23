@@ -31,7 +31,7 @@ test "the mirror follows its source and never writes through a link" {
 
         // A folder of the user's that takes the place of a link's old target stays whole.
         std.sys.Fs.remove("${to}/pictures")?
-        std.sys.Fs.symlink(temp.path(), "${to}/pictures")?
+        link_folder(forward(temp.path()), "${to}/pictures")?
         mirror(from, to)?
         assert is_there("${from}/pictures/a.png") && std.sys.Fs.read_text("${to}/pictures/a.png")? == "a"
     }

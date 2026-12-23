@@ -2,11 +2,30 @@
 # Scaffolds a project outside this repository with the built `bloodot`, builds it and runs it
 # headless in Godot. Then breaks copies of it, one way each, and checks what bloodot reports.
 # Usage: cli/e2e.sh [path to bloodot]; needs blood, clang, godot, git and python3.
+# On Windows, run it in Git Bash; there `python` will do.
 # `cli/e2e.sh PATH CASE..` runs only those cases, after the first one.
 set -euo pipefail
 bloodot="$(realpath "${1:-$(dirname "${BASH_SOURCE[0]}")/../.bloodot/bloodot}")"
 work="$(mktemp -d "${TMPDIR:-/tmp}/bloodot-e2e.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+
+windows=false python=python3
+case "$(uname -s)" in MINGW* | MSYS*) windows=true python=python ;; esac
+
+# link TARGET LINK: links a folder. Git Bash's own `ln -s` copies.
+link() {
+    if $windows; then MSYS_NO_PATHCONV=1 cmd /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" > /dev/null; else ln -s "$1" "$2"; fi
+}
+
+# Lists the games that have this folder on their command line.
+games_here() {
+    if $windows; then
+        HERE="path $(cygpath -m "$PWD")/" powershell -NoProfile -Command \
+            'Get-CimInstance Win32_Process | Where-Object { $_.Name -like "godot*" -and "$($_.CommandLine)".Replace([string][char]34, "").Contains($env:HERE) } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'
+    else
+        pgrep -af "path $PWD/" || true
+    fi
+}
 
 die() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -17,7 +36,7 @@ expect() {
     shift 2
     out="$(timeout 150 "$bloodot" "$1" --json "${@:2}" 2> stderr.txt)" || got=$?
     [[ "$got" == "$want" ]] || die "bloodot $*: exit $got, not $want: $out $(cat stderr.txt)"
-    python3 -c '
+    "$python" -c '
 import json, sys
 r = json.loads(sys.argv[1])
 codes = [d["code"] for d in r["diagnostics"]]
@@ -112,7 +131,8 @@ missing_godot() {
     local path="" dir
     while read -r dir; do [[ -e "$dir/godot" ]] || path+="${path:+:}$dir"; done < <(tr ':' '\n' <<< "$PATH")
     # Blood may share a folder with Godot, so it gets one of its own.
-    mkdir "$work/tools" && ln -s "$(command -v blood)" "$work/tools/blood"
+    mkdir "$work/tools"
+    if $windows; then path="$(dirname "$(command -v blood)"):$path"; else ln -s "$(command -v blood)" "$work/tools/blood"; fi
     export PATH="$work/tools:$path"
     expect 3 'codes == ["no_godot"] and [p["status"] for p in r["probes"] if p["name"] == "godot"] == ["missing"]' doctor
     expect 3 'codes == ["no_godot"] and r["diagnostics"][0]["fix"]' run --headless
@@ -150,7 +170,7 @@ user_edits_survive() {
 
 linked_runtime() {
     fresh linked_runtime
-    mv .bloodot/bloodot "$work/linked" && ln -s "$work/linked" .bloodot/bloodot
+    mv .bloodot/bloodot "$work/linked" && link "$work/linked" .bloodot/bloodot
     touch "$work/linked/mine.txt"
     expect 2 'codes == ["runtime_is_link"]' sync
     [[ -e "$work/linked/mine.txt" ]] || die "sync deleted a file through a link"
@@ -158,8 +178,8 @@ linked_runtime() {
 
 # Succeeds once no process has this folder on its command line.
 no_game_left() {
-    for _ in {1..50}; do pgrep -f "path $PWD/" > /dev/null || return 0; sleep 0.1; done
-    die "a game still runs: $(pgrep -af "path $PWD/")"
+    for _ in {1..50}; do [[ -n "$(games_here)" ]] || return 0; sleep 0.1; done
+    die "a game still runs: $(games_here)"
 }
 
 failing_game_tests() {
@@ -287,12 +307,48 @@ PY
     expect 1 'codes[0] == "blood:syntax_error"' test
 }
 
+# Runs `dev` until the file `stop` appears, and then ends it the way a user would: with Ctrl-C.
+# On Windows only a program in the same console can press that, and it reaches every program
+# there, so this one gets a console of its own.
+dev_until_stopped() {
+    if $windows; then
+        cat > "$work/console.py" <<'PY'
+import os, signal, subprocess, sys, time
+
+if sys.argv[1] == "own":
+    hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)
+    args = [sys.executable, sys.argv[0], *sys.argv[2:]]
+    sys.exit(subprocess.run(args, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=hidden).returncode)
+signal.signal(signal.SIGINT, lambda *_: None)
+with open("dev.txt", "wb") as out:
+    dev = subprocess.Popen([sys.argv[1], "dev", "--headless"], stdout=out, stderr=subprocess.STDOUT)
+while dev.poll() is None and not os.path.exists("stop"):
+    time.sleep(0.1)
+if dev.poll() is None:
+    os.kill(0, signal.CTRL_C_EVENT)
+try:
+    sys.exit(dev.wait(20))
+except subprocess.TimeoutExpired:
+    dev.kill()
+    sys.exit("dev did not end after Ctrl-C")
+PY
+        "$python" "$(cygpath -m "$work/console.py")" own "$(cygpath -m "$bloodot")"
+        return
+    fi
+    "$bloodot" dev --headless > dev.txt 2>&1 &
+    local dev=$!
+    while [[ ! -e stop ]] && kill -0 "$dev" 2> /dev/null; do sleep 0.1; done
+    kill -TERM "$dev" 2> /dev/null || true
+    wait "$dev"
+}
+
 dev_keeps_state() {
     fresh dev_keeps_state
     sed -i 's/= 600.0f32/= 9000.0f32/; s/me.emit(.Bounced { count }) }/me.emit(.Bounced { count }); bloodot.Scene.print("A ${count}") }/' game/src/ball.blood
-    "$bloodot" dev --headless > dev.txt 2>&1 &
+    touch dev.txt
+    dev_until_stopped &
     local dev=$!
-    trap 'kill $dev 2> /dev/null || true' EXIT
+    trap 'touch stop; wait $dev || true' EXIT
     # saw COUNT PATTERN: waits until that many lines match.
     saw() {
         for _ in {1..300}; do [[ "$(grep -c "$2" dev.txt)" -ge "$1" ]] && return 0; sleep 0.1; done
@@ -322,7 +378,7 @@ dev_keeps_state() {
     saw 3 "kept the state of 1 nodes"
     sleep 1
     [[ "$(grep -c "running build" dev.txt)" == 4 ]] || die "restarts: $(grep bloodot dev.txt)"
-    kill -TERM "$dev"
+    touch stop
     wait "$dev" || die "dev ended with $?"
     trap - EXIT
     no_game_left

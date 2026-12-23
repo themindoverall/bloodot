@@ -25,6 +25,8 @@ cd my-game
 bloodot run            # sync, build, import assets, start Godot
 ```
 
+**On Windows,** build it as `.bloodot/bloodot.exe`, and name Godot's program `godot.exe`: a `.cmd` or `.bat` on the PATH is not found. The verbs work in any shell; this repository's scripts need Git Bash. [ADR-021](docs/decisions/20261222-021-windows.md) says what differs.
+
 | Verb | Does |
 |---|---|
 | `new <path>` | Creates a project: `sim/` (pure rules), `game/` (Godot classes, no FFI), `tests/` (tests that play the game), `godot/` (yours and the editor's) |

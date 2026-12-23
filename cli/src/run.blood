@@ -54,11 +54,24 @@ pub fn import_assets(p: Project, project: str, stamp_name: str) needs { std.sys.
     let stamp = try { asset_stamp(p.at("godot"))? } catch { std.sys.IoError { .. } => fail cannot("read", "godot") }
     // Deleting Godot's cache deletes the imported assets with it.
     if is_there("${project}/.godot/uid_cache.bin") && (std.sys.Fs.read_text(stamp_file) ?? "") == stamp { return }
+    free_copies("${project}/_gen/bin")
     let o = capture("godot", ["--headless", "--path", project.clone(), "--import"], p.root, 600)?
     if !succeeded(o) {
         fail failure(EXIT_ENGINE, "import_failed", "Godot could not import the project's assets: ${both(o)}", "run `godot --headless --path godot --import` to see it alone")
     }
     try { std.sys.write_text(stamp_file, stamp)? } catch { std.sys.IoError { .. } => fail cannot("write", stamp_file) }
+}
+
+/// On Windows an editor, and so the importer, loads a copy of the library, `~game.dll`. While an open
+/// editor holds that copy the importer cannot make its own, and crashes.
+priv fn free_copies(bin: str) needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return () }
+    for e in std.sys.Fs.list(bin) ?? [] {
+        if !e.name.starts_with("~") { continue }
+        try { std.sys.Fs.remove("${bin}/${e.name}")? } catch { std.sys.IoError { .. } => {
+            if e.name.ends_with(".dll") { let _ = set_aside("${bin}/${e.name}") }
+        } }
+    }
 }
 
 /// Changes when Godot has something to import: a file added, removed or edited. Leaves out what

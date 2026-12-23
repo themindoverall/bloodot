@@ -24,6 +24,9 @@ pub fn not_started(program: str, kind: std.sys.IoKind) -> Failure {
 
 pub fn install_hint(program: str) -> str {
     if program == "blood" { return "install Blood, then run `bloodot doctor`" }
+    if program == "godot" && std.os.target() is .Windows {
+        return "put the folder of Godot's program on PATH and name the program `godot.exe`; a `.cmd` or `.bat` file is not found. Then run `bloodot doctor`"
+    }
     if program == "godot" { return "install Godot and put it on PATH as `godot`, then run `bloodot doctor`" }
     "install `${program}`, then run `bloodot doctor`"
 }

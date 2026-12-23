@@ -42,7 +42,7 @@
 - A snapshot holds Blood state only. Engine properties such as `position`, GDScript variables, physics bodies and random seeds are not in it, so a game that keeps state there continues differently after a restore.
 - A field the class marks to be left out of its JSON is reset by a restore, and nothing reports it.
 - If the server itself traps, a deterministic game exits with 1 and `bridge_trapped`; an interactive game plays on without a bridge.
-- The C shim uses POSIX calls. Windows needs another transport.
+- The C shim uses POSIX calls. Windows has another transport: see [021](20261222-021-windows.md).
 - `bloodot test` owns the three-way check of ADR-009. This ADR only carries the hash: `gen --build-hash` puts it in the glue, and `session.hello` returns it.
 
 ## Alternatives considered

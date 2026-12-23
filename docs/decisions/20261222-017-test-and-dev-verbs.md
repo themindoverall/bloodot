@@ -43,7 +43,7 @@ ADR-009 and ADR-011 say what the two verbs must guarantee. Building them settled
 - State that Godot holds is not carried over: positions, GDScript variables, nodes added while playing. If a node in the snapshot is missing from the new game, nothing is restored and `dev` says so.
 - `ready` runs in the new game before its state is restored.
 - If `dev` is killed with SIGKILL, its game stays open.
-- Links rule out Windows for now, as does the bridge's socket.
+- Windows needs other links and another socket: see [021](20261222-021-windows.md).
 
 ## Alternatives considered
 - **Replacing `godot/_gen/bin/libgame.so` for a test and putting it back:** rejected, because a killed test would leave a bridge in the library to ship.

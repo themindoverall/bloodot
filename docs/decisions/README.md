@@ -29,3 +29,4 @@ See also: [DevEx & Full-Stack Architecture Design](../designs/devex-architecture
 | [20261222-018](20261222-018-input-drawing-peers-and-the-demo.md) | 2026-12-22 | Accepted | Input and draw hooks, peers, simulated input, and the demo as a project (amends 004, 013, 015) |
 | [20261222-019](20261222-019-whole-api-signals-and-calls-by-name.md) | 2026-12-22 | Accepted | The whole API, typed signals, and calls by name (amends 005, 006, 013, 014, 018) |
 | [20261222-020](20261222-020-short-path-for-plain-calls.md) | 2026-12-22 | Accepted | A short path for calls with plain arguments and results (amends 014, 019) |
+| [20261222-021](20261222-021-windows.md) | 2026-12-22 | Accepted | Windows: loopback bridge, junctions, and libraries in use (amends 015, 017) |

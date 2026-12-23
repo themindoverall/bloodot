@@ -3,14 +3,19 @@
  * callbacks. The server itself is Blood (../src). This file is linked only into glue generated
  * with `bloodot gen --bridge`.
  */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <poll.h>
 #include <pthread.h>
+#include <sys/stat.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "../../bloodot/csrc/bloodot_c.h"
 #include "../../bloodot/csrc/gdextension_interface.h"
@@ -342,7 +347,16 @@ typedef struct {
     GdVariant args[EVENT_ARGS]; /* never objects: Blood signals carry only plain values */
 } Event;
 
-static pthread_mutex_t g_event_lock = PTHREAD_MUTEX_INITIALIZER; /* Godot logs from any thread */
+/* Godot logs from any thread. */
+#ifdef _WIN32
+static SRWLOCK g_event_lock = SRWLOCK_INIT;
+static void events_lock(void) { AcquireSRWLockExclusive(&g_event_lock); }
+static void events_unlock(void) { ReleaseSRWLockExclusive(&g_event_lock); }
+#else
+static pthread_mutex_t g_event_lock = PTHREAD_MUTEX_INITIALIZER;
+static void events_lock(void) { pthread_mutex_lock(&g_event_lock); }
+static void events_unlock(void) { pthread_mutex_unlock(&g_event_lock); }
+#endif
 static Event *g_events;
 static uint64_t g_event_last;
 static uint64_t g_trap_count;
@@ -356,7 +370,7 @@ static void event_clear(Event *e) {
 
 static void event_push(Event e) {
     e.tick = bloodot_bridge_tick();
-    pthread_mutex_lock(&g_event_lock);
+    events_lock();
     if (g_events) {
         Event *slot = &g_events[g_event_last++ % EVENT_CAP];
         Event old = *slot;
@@ -367,14 +381,14 @@ static void event_push(Event e) {
         }
         e = old;
     }
-    pthread_mutex_unlock(&g_event_lock);
+    events_unlock();
     event_clear(&e);
 }
 
 uint64_t bloodot_bridge_last_event(void) {
-    pthread_mutex_lock(&g_event_lock);
+    events_lock();
     uint64_t n = g_event_last;
-    pthread_mutex_unlock(&g_event_lock);
+    events_unlock();
     return n;
 }
 uint64_t bloodot_bridge_trap_count(void) { return g_trap_count; }
@@ -393,7 +407,7 @@ typedef struct {
 /* Copies event `seq` into values. 0 when it was dropped or has not happened. */
 uint8_t bloodot_bridge_read_event(uint64_t seq, EventView *out) {
     memset(out, 0, sizeof(*out));
-    pthread_mutex_lock(&g_event_lock);
+    events_lock();
     bool found = g_events && seq >= 1 && seq <= g_event_last && g_event_last - seq < EVENT_CAP;
     if (found) {
         const Event *e = &g_events[(seq - 1) % EVENT_CAP];
@@ -412,7 +426,7 @@ uint8_t bloodot_bridge_read_event(uint64_t seq, EventView *out) {
             gd.variant_copy(v, &e->args[i]);
         }
     }
-    pthread_mutex_unlock(&g_event_lock);
+    events_unlock();
     return found ? 1 : 0;
 }
 
@@ -579,10 +593,10 @@ static void on_shutdown(void) {
     bloodot_bridge_reset_values();
     logger_unregister();
     /* The logger may still be called, so the lock stays and the events only empty. */
-    pthread_mutex_lock(&g_event_lock);
+    events_lock();
     Event *events = g_events;
     g_events = NULL;
-    pthread_mutex_unlock(&g_event_lock);
+    events_unlock();
     for (int i = 0; events && i < EVENT_CAP; i++) event_clear(&events[i]);
     free(events);
 }
@@ -659,6 +673,11 @@ uint8_t bloodot_bridge_install(uint32_t class_id) {
     return 1;
 }
 
+#ifdef _WIN32
+/* The server does neither on Windows: there Blood numbers its sockets itself, and nothing but a port is in the file. */
+void bloodot_bridge_wait(int32_t fd, uint8_t writing, int32_t timeout_ms) { (void)fd; (void)writing; (void)timeout_ms; }
+uint8_t bloodot_bridge_make_private(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
+#else
 /* Waits until `fd` can be read (or written), or `timeout_ms` passes. */
 void bloodot_bridge_wait(int32_t fd, uint8_t writing, int32_t timeout_ms) {
     struct pollfd p = { fd, writing ? POLLOUT : POLLIN, 0 };
@@ -673,6 +692,7 @@ uint8_t bloodot_bridge_make_private(const uint8_t *path, size_t len) {
     file[len] = '\0';
     return chmod(file, 0600) == 0 ? 1 : 0;
 }
+#endif
 
 uint64_t bloodot_bridge_server(void) { return g_server; }
 void bloodot_bridge_set_server(uint64_t handle) { g_server = handle; }

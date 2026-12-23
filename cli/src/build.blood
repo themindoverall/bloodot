@@ -12,8 +12,32 @@ pub fn build(p: Project, release: bool, mut report: Report) -> u8 needs { std.sy
     try { std.sys.Fs.make_dir_all(p.at("godot/_gen/bin"))? } catch { std.sys.IoError { .. } => fail cannot("write", "godot/_gen/bin") }
     let args: Vec<str> = ["--json", "build", GLUE, "--emit", "cdylib", "-o", library.clone()]
     if release { args.push("--release") }
-    let problems = blood_problems(capture("blood", args, p.root, BLOOD_SECONDS)?, p.root)
-    if problems.len() > 0u64 { fail Failure { exit: EXIT_FAILED, diagnostics: problems } }
+    build_library(p, args, library)?
     report.artifact = .Some(library)
     EXIT_OK
+}
+
+/// Runs `blood` with `args`, which make the file `library` of the project.
+pub fn build_library(p: Project, args: [str], library: str) needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let problems = blood_problems(capture("blood", args, p.root, BLOOD_SECONDS)?, p.root)
+    if problems.len() > 0u64 && problems[0].code == "blood:host_refused" && set_aside(p.at(library)) {
+        problems = blood_problems(capture("blood", args, p.root, BLOOD_SECONDS)?, p.root)
+    }
+    if problems.len() > 0u64 { fail Failure { exit: EXIT_FAILED, diagnostics: problems } }
+}
+
+/// Windows does not let a library be replaced while a game has it open, but lets it be renamed.
+/// True when `library` was moved out of the way; the next time, what was moved is deleted.
+pub fn set_aside(library: str) -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) || !is_there(library) { return false }
+    // An older game may still hold an earlier one.
+    for n in 1u64..10u64 {
+        let old = "${library}.old${n}"
+        try {
+            std.sys.Fs.remove_tree(old)?
+            std.sys.Fs.rename(library, old)?
+            return true
+        } catch { std.sys.IoError { .. } => () }
+    }
+    false
 }

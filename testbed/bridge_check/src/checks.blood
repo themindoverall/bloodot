@@ -190,8 +190,12 @@ priv fn hostile(mut t: Tally, dev: str) needs {
 } fails { bloodot_client.BridgeError } {
     let wait = 5_000_000_000u64
     bloodot_client.with_game(game(dev)) { mut g =>
-        t.equal(mode_of(g.socket), 384u16, "the socket is 0600")
-        t.equal(mode_of(std.path.parent(g.socket) ?? "/"), 448u16, "its folder is 0700")
+        if std.os.target() is .Windows {
+            t.expect((std.num.parse_u64(std.sys.Fs.read_text(g.socket) ?? "") ?? 0u64) > 0u64, "the socket's file holds a port")
+        } else {
+            t.equal(mode_of(g.socket), 384u16, "the socket is 0600")
+            t.equal(mode_of(std.path.parent(g.socket) ?? "/"), 448u16, "its folder is 0700")
+        }
 
         let bad = ["{", "\u{0}", "[]", "null", "{\"jsonrpc\":\"2.0\",\"id\":1}", "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"scene.tree\"}]", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"scene.tree\",\"params\":7}", "[".repeat(200_000u64), "{\"a\":".repeat(100_000u64)]
         let refused = 0u64
@@ -224,7 +228,7 @@ priv fn hostile(mut t: Tally, dev: str) needs {
 }
 
 priv fn connect_refusal(socket: str, nonce: str, wait: u64) -> str needs {
-    std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
+    std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
 } {
     try {
         let c = bloodot_client.Client.connect(socket, nonce, wait)?
@@ -270,6 +274,11 @@ priv fn bad_setups(mut t: Tally, dev: str) needs {
     let weak = game(dev)
     weak.env = [("BLOODOT_BRIDGE_NONCE", "short")]
     t.expect(why_not(weak).contains("bridge_config: BLOODOT_BRIDGE_NONCE"), "a short nonce is refused")
+    let relative = game(dev)
+    relative.env = [("BLOODOT_BRIDGE_SOCKET", "bridge")]
+    t.expect(why_not(relative).contains("must be an absolute path"), "a relative socket path is refused")
+    // Windows has no permission bits to look at; the nonce is the boundary there.
+    if std.os.target() is .Windows { return () }
     let public = game(dev)
     public.env = [("BLOODOT_BRIDGE_SOCKET", "/tmp/bloodot-bridge-check")]
     t.expect(why_not(public).contains("must be private"), "a socket in a folder others can enter is refused")

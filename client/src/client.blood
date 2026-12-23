@@ -1,4 +1,4 @@
-/// The client of BloodotBridge: drives a running game over its Unix socket.
+/// The client of BloodotBridge: drives a running game over its socket.
 ///
 /// One call per bridge method, each waiting for its answer. `game.blood` starts a game to
 /// talk to. The protocol is described in docs/decisions/20261222-015-bloodot-bridge.md.
@@ -157,7 +157,7 @@ priv struct ErrorData { code: str }
 /// Connects and says hello. Fails `unauthorized` when the nonce is wrong.
 pub fn Client.connect(
     socket: str, nonce: str, timeout_ns: u64,
-) -> Client needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
+) -> Client needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { BridgeError } {
     let c = Client.open(socket, timeout_ns)?
     c.hello = try { c.request("session.hello", HelloParams { nonce: nonce.clone() })? } catch {
         BridgeError { code, message } => {
@@ -175,10 +175,10 @@ pub fn Client.connect(
 /// Connects without saying hello, for tests of the connection itself.
 pub fn Client.open(
     socket: str, timeout_ns: u64,
-) -> Client needs { std.sys.Unix, std.sys.Net, std.sys.Poll } fails { BridgeError } {
+) -> Client needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll } fails { BridgeError } {
     try {
         let poller = std.sys.Poll.open()?
-        let raw = std.os.into_raw(std.sys.Unix.connect(socket)?)
+        let raw = std.os.into_raw(dial(socket)?)
         std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Readable))?
         Client {
             raw, poller, input: std.bytes.Bytes.new(), next_id: 0, timeout_ns, last_error: "",
@@ -188,6 +188,17 @@ pub fn Client.open(
             },
         }
     } catch { std.sys.IoError { kind, .. } => fail disconnected("cannot connect to `${socket}`: ${kind.message()}") }
+}
+
+/// Connects to the game's socket. On Windows a file in its place holds a loopback port.
+priv fn dial(socket: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.sys.Unix.connect(socket)? }
+    let port = try { std.num.parse_u64(std.sys.Fs.read_text(socket)?.trim())? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        _ => 0u64,
+    }
+    if port == 0u64 || port > 65535u64 { fail std.sys.io(.Invalid, socket) }
+    std.sys.Net.connect(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: port.to_u16() }, .None)?
 }
 
 /// Hangs up. Calling it again does nothing.

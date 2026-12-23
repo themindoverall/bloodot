@@ -1,6 +1,7 @@
 /// BloodotBridge: lets another process inspect, step and restore a running game.
 ///
-/// Line-delimited JSON-RPC 2.0 over a Unix socket, served on Godot's main thread. It exists only
+/// Line-delimited JSON-RPC 2.0 over a Unix socket, or on Windows a loopback TCP port whose number
+/// is in a file at the socket's path. Served on Godot's main thread. It exists only
 /// in glue made by `bloodot gen --bridge`, and starts only when the environment names a socket
 /// and a nonce. See docs/decisions/20261222-015-bloodot-bridge.md.
 namespace bloodot_bridge
@@ -17,6 +18,8 @@ const MIN_NONCE: u64 = 16u64
 /// What a client may send before it has shown the nonce, and how long it may take.
 const MAX_HELLO: u64 = 4096u64
 const HELLO_NS: u64 = 5_000_000_000u64
+/// How long a client that is refused may take to read why and leave.
+const LINGER_NS: u64 = 1_000_000_000u64
 const MAX_REQUEST: u64 = 8_388_608u64
 const READ_CHUNK: u64 = 65536u64
 const MAX_STEPS: u64 = 1_000_000u64
@@ -54,6 +57,8 @@ priv struct Server {
     output: std.bytes.Bytes
     /// Close the client once `output` is sent.
     closing: bool
+    /// When the server said its last to a client it hangs up on; 0 before that.
+    said_bye: u64
     last_request: u64
     step: Option<Step>
     checked: bool
@@ -64,7 +69,7 @@ priv struct Server {
 }
 
 /// What dev glue provides beside `bloodot.Raw`.
-pub layer Live = { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live }
+pub layer Live = { Native, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live }
 
 /// Hooks the bridge up when the environment asks for it. Glue calls this last, with its own id.
 pub fn install(class_id: u32) needs { Native, bloodot.Raw, std.sys.Env } {
@@ -78,7 +83,7 @@ pub fn install(class_id: u32) needs { Native, bloodot.Raw, std.sys.Env } {
 
 /// Runs a slot of the bridge's class id.
 pub fn enter(slot: u32, build_hash: str) needs {
-    Native, bloodot.Raw, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock
+    Native, bloodot.Raw, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock
 } {
     if slot == SLOT_START { return start(build_hash) }
     let handle = Native.server()
@@ -98,7 +103,7 @@ pub fn enter(slot: u32, build_hash: str) needs {
 
 priv struct BadConfig { why: str }
 
-priv fn start(build_hash: str) needs { Native, bloodot.Raw, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+priv fn start(build_hash: str) needs { Native, bloodot.Raw, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     if singleton("Engine").ask("is_editor_hint", []).as_bool() { return Native.reset_values() }
     let s = try { configure(build_hash)? } catch {
         BadConfig { why } => {
@@ -114,10 +119,10 @@ priv fn start(build_hash: str) needs { Native, bloodot.Raw, std.sys.Env, std.sys
     Native.set_server(std.hot.box_new(move s))
 }
 
-priv fn configure(build_hash: str) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, Native } fails { BadConfig } {
+priv fn configure(build_hash: str) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, Native } fails { BadConfig } {
     let socket = std.sys.Env.var("BLOODOT_BRIDGE_SOCKET") ?? ""
     let nonce = std.sys.Env.var("BLOODOT_BRIDGE_NONCE") ?? ""
-    if !socket.starts_with("/") { fail BadConfig { why: "BLOODOT_BRIDGE_SOCKET must be an absolute path" } }
+    if !is_absolute(socket) { fail BadConfig { why: "BLOODOT_BRIDGE_SOCKET must be an absolute path" } }
     if nonce.len() < MIN_NONCE { fail BadConfig { why: "BLOODOT_BRIDGE_NONCE needs at least ${MIN_NONCE} characters" } }
     let mode = std.sys.Env.var("BLOODOT_BRIDGE_MODE") ?? "interactive"
     if mode != "interactive" && mode != "deterministic" {
@@ -137,7 +142,7 @@ priv fn configure(build_hash: str) -> Server needs { std.sys.Env, std.sys.Fs, st
     Server {
         build_hash: build_hash.clone(), nonce, socket, exact: mode == "deterministic", lease_ns: lease_ms * 1_000_000u64,
         once: once == "1", listener, client: -1i32, greeted: false, since: now,
-        input: std.bytes.Bytes.new(), scanned: 0u64, output: std.bytes.Bytes.new(), closing: false,
+        input: std.bytes.Bytes.new(), scanned: 0u64, output: std.bytes.Bytes.new(), closing: false, said_bye: 0u64,
         last_request: now, step: .None, checked: false, held: false, game_paused: false, ended: false,
     }
 }
@@ -152,8 +157,53 @@ priv fn whole_number(text: str) -> Option<u64> {
     if n > 86_400_000u64 { .None } else { .Some(n) }
 }
 
+priv fn is_absolute(path: str) -> bool {
+    match std.os.target() {
+        // `C:/..` or `C:\..`
+        .Windows => path.len() > 2u64 && path.byte(1u64) == 58u8 && (path.byte(2u64) == 47u8 || path.byte(2u64) == 92u8),
+        _ => path.starts_with("/"),
+    }
+}
+
+/// Listens on a loopback port that Windows picks, and writes its number to `path`. Any program on
+/// the machine can reach the port, so there the nonce alone decides who is served.
+priv fn listen_on_port(path: str) -> i32 needs { std.sys.Fs, std.sys.Net } fails { BadConfig } {
+    try {
+        let here = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: 0u16 }
+        let raw = std.os.into_raw(std.sys.Net.listen(here, std.sys.ListenOptions { backlog: 4i32 })?)
+        let port = port_of(raw)
+        let ok = port != 0u16 && set_nonblocking(raw) && write_port(path, port)
+        if !ok {
+            close(raw)
+            fail BadConfig { why: "cannot write the bridge's port to `${path}`" }
+        }
+        raw
+    } catch {
+        std.sys.IoError { kind, .. } => fail BadConfig { why: "cannot listen on a loopback port: ${kind.message()}" },
+        BadConfig { why } => fail BadConfig { why },
+    }
+}
+
+/// 0 when it cannot be told.
+priv fn port_of(raw: i32) -> u16 needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let port = std.sys.Net.local_port(fd) ?? 0u16
+    let _ = std.os.into_raw(move fd)
+    port
+}
+
+/// Puts the file in place whole, because a client connects as soon as it is there.
+priv fn write_port(path: str, port: u16) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text("${path}.new", "${port}")?
+        std.sys.Fs.rename("${path}.new", path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
 /// Listens at `path`, which must be in a folder only this user can enter.
 priv fn listen(path: str) -> i32 needs { std.sys.Fs, std.sys.Unix, std.sys.Net, Native } fails { BadConfig } {
+    if std.os.target() is .Windows { return listen_on_port(path)? }
     let folder = std.path.parent(path) ?? "/"
     try {
         let stat = std.sys.Fs.stat(folder)?
@@ -214,7 +264,7 @@ priv fn shut_down(mut s: Server) needs { Native, std.sys.Net, std.sys.Fs } {
 // -------- deterministic: the game stands still in here --------
 
 /// Runs after every whole iteration of the main loop, and returns when the game may take another.
-priv fn park(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+priv fn park(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
     if s.ended { return () }
     if !s.checked {
         s.checked = true
@@ -239,11 +289,25 @@ priv fn park(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Un
             return give_up(mut s, "bridge_orphaned", "no request for ${s.lease_ns / 1_000_000u64} ms")
         }
         let left = (s.lease_ns - idle) / 1_000_000u64 + 1u64
-        // Wake in time to drop a client that never says hello.
-        let left = if s.client >= 0i32 && !s.greeted && left > 1000u64 { 1000u64 } else { left }
+        // Wake in time to drop a client that never says hello, or that does not leave.
+        let left = if s.client >= 0i32 && (!s.greeted || s.closing) && left > 1000u64 { 1000u64 } else { left }
         let fd = if s.client >= 0i32 { s.client } else { s.listener }
-        Native.wait(fd, if s.output.len() > 0u64 { 1u8 } else { 0u8 }, left.to_i32())
+        wait(fd, s.output.len() > 0u64, left)
     }
+}
+
+/// Waits until `raw` can be read (or written), or `ms` pass. An early return only makes the caller
+/// look again.
+priv fn wait(raw: i32, writing: bool, ms: u64) needs { Native, std.sys.Poll } {
+    if !(std.os.target() is .Windows) { return Native.wait(raw, if writing { 1u8 } else { 0u8 }, ms.to_i32()) }
+    try {
+        let poller = std.sys.Poll.open()?
+        let interest = std.sys.Interest.of(if writing { .Writable } else { .Readable })
+        std.sys.Poll.register(mut poller, raw, std.sys.Token { raw: 0u64 }, interest)?
+        let ready: Vec<std.sys.PollEvent> = []
+        let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(ms * 1_000_000u64))?
+        std.sys.Poll.close(mut poller)?
+    } catch { std.sys.IoError { .. } => () }
 }
 
 /// Whether one frame advances the game by one physics tick. Godot does not show scripts the
@@ -261,7 +325,7 @@ priv fn frame_number() -> u64 needs { Native } { singleton("Engine").ask("get_pr
 // -------- interactive: never waits --------
 
 /// Runs in the poller's `_process`, after the game's.
-priv fn poll(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+priv fn poll(mut s: Server) needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
     if s.ended { return () }
     if s.step.clone() is .Some(step) {
         let frames = frame_number() - step.from_frame
@@ -310,7 +374,7 @@ priv fn release(mut s: Server) needs { Native } {
 
 /// Does one thing for the client: accept, send, read or answer. False when there is nothing to
 /// do until the client moves.
-priv fn pump(mut s: Server) -> bool needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Clock } {
+priv fn pump(mut s: Server) -> bool needs { Native, bloodot.Raw, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
     if s.client < 0i32 { return accept(mut s) }
     if s.output.len() > 0u64 {
         match send(s.client, s.output) {
@@ -320,6 +384,7 @@ priv fn pump(mut s: Server) -> bool needs { Native, bloodot.Raw, std.sys.Net, st
         }
         return true
     }
+    if s.closing && std.os.target() is .Windows { return linger(mut s) }
     if s.closing || (!s.greeted && std.sys.Clock.now() - s.since > HELLO_NS) {
         hang_up(mut s)
         return true
@@ -356,6 +421,29 @@ priv fn pump(mut s: Server) -> bool needs { Native, bloodot.Raw, std.sys.Net, st
     }
 }
 
+/// Hangs up once the client has. TCP throws away a reply on its way when a socket is closed with
+/// input unread, so this first reads what the client still sends.
+priv fn linger(mut s: Server) -> bool needs { Native, bloodot.Raw, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if s.said_bye == 0u64 {
+        s.said_bye = now
+        let fd = std.os.from_raw(s.client)
+        std.sys.Net.shutdown_write(fd) ?? ()
+        let _ = std.os.into_raw(move fd)
+    }
+    s.input.clear()
+    let got = if now - s.said_bye > LINGER_NS { Io.Closed } else { receive(s.client, mut s.input) }
+    s.input.clear()
+    match got {
+        .Moved { .. } => true,
+        .Blocked => false,
+        .Closed => {
+            hang_up(mut s)
+            true
+        },
+    }
+}
+
 /// Where the first line of `input` ends.
 priv fn newline(mut s: Server) -> Option<u64> {
     for i in s.scanned..s.input.len() {
@@ -367,10 +455,10 @@ priv fn newline(mut s: Server) -> Option<u64> {
 
 priv enum Io { Moved { count: u64 }, Blocked, Closed }
 
-priv fn accept(mut s: Server) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+priv fn accept(mut s: Server) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let listener = std.os.from_raw(s.listener)
     let got = try {
-        let fd = std.sys.Unix.accept(listener)?
+        let fd = if std.os.target() is .Windows { std.sys.Net.accept(listener)? } else { std.sys.Unix.accept(listener)? }
         std.os.into_raw(move fd)
     } catch { std.sys.IoError { .. } => -1i32 }
     let _ = std.os.into_raw(move listener)
@@ -382,6 +470,7 @@ priv fn accept(mut s: Server) -> bool needs { std.sys.Unix, std.sys.Net, std.sys
     s.client = got
     s.greeted = false
     s.closing = false
+    s.said_bye = 0u64
     s.since = std.sys.Clock.now()
     true
 }
