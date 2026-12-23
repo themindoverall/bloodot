@@ -9,24 +9,6 @@ extern "C" {
 #endif
 
 typedef struct {
-    float x;
-    float y;
-} BloodotVec2;
-
-typedef struct {
-    float x;
-    float y;
-    float z;
-} BloodotVec3;
-
-typedef struct {
-    float r;
-    float g;
-    float b;
-    float a;
-} BloodotColor;
-
-typedef struct {
     uint32_t major;
     uint32_t minor;
     uint32_t patch;
@@ -65,25 +47,27 @@ uint8_t bloodot_register_class(
     uint32_t hooks
 );
 
+/*
+ * `types` holds Variant type numbers, -1 for a parameter that takes any value; `classes_csv` has
+ * one entry for each: the class of an object, or of an array's objects, with `?` after it if the
+ * value may be null. A method's result comes first in every list, as type 0 if it has none.
+ */
 uint8_t bloodot_bind_method(
     uint32_t class_id,
     uint32_t slot,
-    const uint8_t *class_name, size_t class_name_len,
     const uint8_t *method_name, size_t method_name_len,
-    int32_t return_type,
-    uint32_t arg_count,
-    const int32_t *arg_types, size_t arg_types_len,
-    const uint8_t *arg_names_csv, size_t arg_names_csv_len,
-    uint32_t method_flags
+    const int32_t *types, size_t types_len,
+    const uint8_t *classes_csv, size_t classes_csv_len,
+    const uint8_t *names_csv, size_t names_csv_len
 );
 
 uint8_t bloodot_register_property(
     const uint8_t *class_name, size_t class_name_len,
     const uint8_t *prop_name, size_t prop_name_len,
     int32_t prop_type,
+    const uint8_t *prop_class, size_t prop_class_len,
     uint32_t hint,
     const uint8_t *hint_string, size_t hint_string_len,
-    uint32_t usage,
     const uint8_t *getter_name, size_t getter_name_len,
     const uint8_t *setter_name, size_t setter_name_len
 );
@@ -91,9 +75,9 @@ uint8_t bloodot_register_property(
 uint8_t bloodot_register_signal(
     const uint8_t *class_name, size_t class_name_len,
     const uint8_t *signal_name, size_t signal_name_len,
-    uint32_t arg_count,
-    const int32_t *arg_types, size_t arg_types_len,
-    const uint8_t *arg_names_csv, size_t arg_names_csv_len
+    const int32_t *types, size_t types_len,
+    const uint8_t *classes_csv, size_t classes_csv_len,
+    const uint8_t *names_csv, size_t names_csv_len
 );
 
 /* Instance accessors */
@@ -132,41 +116,21 @@ uint8_t bloodot_instance_disabled(uint64_t inst_ptr);
 /* Runs a BLOODOT_SLOT_STATE_* slot. `ret` is an initialized variant. Returns 0 if it trapped. */
 uint8_t bloodot_instance_state(uint64_t inst_ptr, uint32_t slot, const void *arg, void *ret);
 
-/* Method call context: argument readers */
-uint32_t bloodot_arg_count(uint64_t ctx_ptr);
 /* The InputEvent of an input slot; 0 in any other. */
 uint64_t bloodot_event_object(uint64_t ctx_ptr);
-int32_t bloodot_arg_type(uint64_t ctx_ptr, uint32_t idx);
-uint8_t bloodot_arg_bool(uint64_t ctx_ptr, uint32_t idx);
-int64_t bloodot_arg_i64(uint64_t ctx_ptr, uint32_t idx);
-double bloodot_arg_f64(uint64_t ctx_ptr, uint32_t idx);
-void bloodot_arg_vec2(uint64_t ctx_ptr, uint32_t idx, BloodotVec2 *out);
-void bloodot_arg_vec3(uint64_t ctx_ptr, uint32_t idx, BloodotVec3 *out);
-void bloodot_arg_color(uint64_t ctx_ptr, uint32_t idx, BloodotColor *out);
-uint64_t bloodot_arg_object(uint64_t ctx_ptr, uint32_t idx);
-uint64_t bloodot_arg_string(uint64_t ctx_ptr, uint32_t idx, uint8_t *buf, size_t buf_len);
 
-/* Method call context: return value writers */
-void bloodot_ret_nil(uint64_t ctx_ptr);
-void bloodot_ret_bool(uint64_t ctx_ptr, uint8_t v);
-void bloodot_ret_i64(uint64_t ctx_ptr, int64_t v);
-void bloodot_ret_f64(uint64_t ctx_ptr, double v);
-void bloodot_ret_vec2(uint64_t ctx_ptr, float x, float y);
-void bloodot_ret_vec3(uint64_t ctx_ptr, float x, float y, float z);
-void bloodot_ret_color(uint64_t ctx_ptr, float r, float g, float b, float a);
-void bloodot_ret_object(uint64_t ctx_ptr, uint64_t obj_ptr);
-void bloodot_ret_string(uint64_t ctx_ptr, const uint8_t *s, size_t s_len);
-
-/* Signal emission helpers */
-uint64_t bloodot_emit_begin(uint64_t obj_ptr, const uint8_t *signal_name, size_t signal_name_len);
-void bloodot_emit_push_bool(uint64_t emit_ptr, uint8_t v);
-void bloodot_emit_push_i64(uint64_t emit_ptr, int64_t v);
-void bloodot_emit_push_f64(uint64_t emit_ptr, double v);
-void bloodot_emit_push_vec2(uint64_t emit_ptr, float x, float y);
-void bloodot_emit_push_vec3(uint64_t emit_ptr, float x, float y, float z);
-void bloodot_emit_push_color(uint64_t emit_ptr, float r, float g, float b, float a);
-void bloodot_emit_push_string(uint64_t emit_ptr, const uint8_t *s, size_t s_len);
-void bloodot_emit_finish(uint64_t emit_ptr);
+/*
+ * Values cross as bytes, which bloodot_value.h describes. bloodot_args writes a count, then for
+ * each argument its declared class as text and its value; it returns the length, and
+ * bloodot_take copies the bytes out. The other two return 0 if a value names a freed object.
+ */
+uint64_t bloodot_args(uint64_t ctx_ptr);
+void bloodot_take(uint8_t *buf, size_t buf_len);
+uint8_t bloodot_ret(uint64_t ctx_ptr, const uint8_t *value, size_t value_len);
+/* `args` is a count and that many variants. Sent when the call in progress has returned. */
+uint8_t bloodot_emit(
+    uint64_t obj_ptr, const uint8_t *signal_name, size_t signal_name_len, const uint8_t *args, size_t args_len
+);
 
 #ifdef __cplusplus
 }

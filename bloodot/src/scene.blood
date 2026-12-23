@@ -27,20 +27,8 @@ pub layer LiveScene: Scene needs { Raw } {
     fn give_back(object: u64) { Raw.give_back(object) }
 
     fn emit(from: Sender, signal: Emission) {
-        let e = Raw.emit_begin(from.obj, signal.name)
-        if e == 0u64 { return }
-        for arg in signal.args {
-            match arg {
-                .Nil => (),
-                .Bool { value } => Raw.emit_push_bool(e, if value { 1u8 } else { 0u8 }),
-                .Int { value } => Raw.emit_push_i64(e, value),
-                .Float { value } => Raw.emit_push_f64(e, value),
-                .Str { value } => Raw.emit_push_string(e, value),
-                .Vector2 { value } => Raw.emit_push_vec2(e, value.x, value.y),
-                .Vector3 { value } => Raw.emit_push_vec3(e, value.x, value.y, value.z),
-                .Color { value } => Raw.emit_push_color(e, value.r, value.g, value.b, value.a),
-            }
+        if Raw.emit(from.obj, signal.name, Blob.list(signal.args, []).bytes) == 0u8 {
+            print_error("bloodot: signal `${signal.name}` was not sent: an argument is a freed object", "", "bloodot", 0i32)
         }
-        Raw.emit_finish(e)
     }
 }

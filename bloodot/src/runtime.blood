@@ -38,100 +38,37 @@ pub fn Instance.object(inst: Instance) -> ObjectPtr needs { Raw } {
     ObjectPtr { raw: Raw.instance_object(inst.raw) }
 }
 
-// -------- CallCtx argument & return helpers --------
+// -------- the call in progress --------
 
 /// The event of an input hook.
 pub fn CallCtx.event(ctx: CallCtx) -> ObjectPtr needs { Raw } {
     ObjectPtr { raw: Raw.event_object(ctx.raw) }
 }
 
-pub fn CallCtx.arg_count(ctx: CallCtx) -> u32 needs { Raw } {
-    Raw.arg_count(ctx.raw)
-}
-
-pub fn CallCtx.arg_type(ctx: CallCtx, idx: u32) -> VariantType needs { Raw } {
-    VariantType.from_i32(Raw.arg_type(ctx.raw, idx))
-}
-
-pub fn CallCtx.arg_bool(ctx: CallCtx, idx: u32) -> bool needs { Raw } {
-    Raw.arg_bool(ctx.raw, idx) != 0u8
-}
-
-pub fn CallCtx.arg_i64(ctx: CallCtx, idx: u32) -> i64 needs { Raw } {
-    Raw.arg_i64(ctx.raw, idx)
-}
-
-pub fn CallCtx.arg_f64(ctx: CallCtx, idx: u32) -> f64 needs { Raw } {
-    Raw.arg_f64(ctx.raw, idx)
-}
-
-pub fn CallCtx.arg_vec2(ctx: CallCtx, idx: u32) -> Vector2 needs { Raw } {
-    let v = Vector2.zero()
-    Raw.arg_vec2(ctx.raw, idx, mut v)
-    v
-}
-
-pub fn CallCtx.arg_vec3(ctx: CallCtx, idx: u32) -> Vector3 needs { Raw } {
-    let v = Vector3.zero()
-    Raw.arg_vec3(ctx.raw, idx, mut v)
-    v
-}
-
-pub fn CallCtx.arg_color(ctx: CallCtx, idx: u32) -> Color needs { Raw } {
-    let c = Color.white()
-    Raw.arg_color(ctx.raw, idx, mut c)
-    c
-}
-
-pub fn CallCtx.arg_object(ctx: CallCtx, idx: u32) -> ObjectPtr needs { Raw } {
-    ObjectPtr { raw: Raw.arg_object(ctx.raw, idx) }
-}
-
-pub fn CallCtx.arg_str(ctx: CallCtx, idx: u32) -> str needs { Raw } {
-    let probe = std.bytes.Bytes.new()
-    let probe_slice = probe.slice_mut(0u64, 0u64)
-    let needed = Raw.arg_string(ctx.raw, idx, mut probe_slice)
-    if needed == 0u64 {
-        return ""
+/// The call's arguments. C has checked them against the method's signature, objects included.
+pub fn CallCtx.args(ctx: CallCtx) -> Vec<Variant> needs { Raw } {
+    let r = Reader.new(take_reply(Raw.args(ctx.raw)))
+    let out: Vec<Variant> = []
+    for _ in 0..r.count() {
+        let class = r.text()
+        let v = r.variant()
+        out.push(if class == "" { move v } else { trusted(v, class) })
     }
-    let buf = std.bytes.Bytes.zeroed(needed)
-    let out_slice = buf.slice_mut(0u64, needed)
-    let _ = Raw.arg_string(ctx.raw, idx, mut out_slice)
-    std.text.from_utf8_lossy(buf.view_of())
+    out
 }
 
-pub fn CallCtx.ret_nil(ctx: CallCtx) needs { Raw } {
-    Raw.ret_nil(ctx.raw)
+/// Marks the object, or each object of a list, as being of the class C checked it for.
+priv fn trusted(v: Variant, class: str) -> Variant needs { Raw } {
+    match v {
+        .Object { value } => .Object { value: value.checked(class) },
+        .List { items } => .List { items: [trusted(i, class) for i in items] },
+        _ => v.clone(),
+    }
 }
 
-pub fn CallCtx.ret_bool(ctx: CallCtx, v: bool) needs { Raw } {
-    Raw.ret_bool(ctx.raw, if v { 1u8 } else { 0u8 })
-}
-
-pub fn CallCtx.ret_i64(ctx: CallCtx, v: i64) needs { Raw } {
-    Raw.ret_i64(ctx.raw, v)
-}
-
-pub fn CallCtx.ret_f64(ctx: CallCtx, v: f64) needs { Raw } {
-    Raw.ret_f64(ctx.raw, v)
-}
-
-pub fn CallCtx.ret_vec2(ctx: CallCtx, v: Vector2) needs { Raw } {
-    Raw.ret_vec2(ctx.raw, v.x, v.y)
-}
-
-pub fn CallCtx.ret_vec3(ctx: CallCtx, v: Vector3) needs { Raw } {
-    Raw.ret_vec3(ctx.raw, v.x, v.y, v.z)
-}
-
-pub fn CallCtx.ret_color(ctx: CallCtx, c: Color) needs { Raw } {
-    Raw.ret_color(ctx.raw, c.r, c.g, c.b, c.a)
-}
-
-pub fn CallCtx.ret_object(ctx: CallCtx, obj: ObjectPtr) needs { Raw } {
-    Raw.ret_object(ctx.raw, obj.raw)
-}
-
-pub fn CallCtx.ret_str(ctx: CallCtx, s: str) needs { Raw } {
-    Raw.ret_string(ctx.raw, s)
+/// Answers the call.
+pub fn CallCtx.ret(ctx: CallCtx, v: Variant) needs { Raw } {
+    if Raw.ret(ctx.raw, Blob.of(v).bytes) == 0u8 {
+        print_error("bloodot: a method returned a freed object; Godot got null", "", "bloodot", 0i32)
+    }
 }

@@ -16,7 +16,7 @@ pub struct ClassAttrs {
 @deriver(
     derive_class,
     attrs: ClassAttrs,
-    uses: [ClassSpec, PropSpec, GodotType, Variant, VariantType, std.Option],
+    uses: [ClassSpec, PropSpec, GodotType, Variant, param, std.Option],
 )
 pub trait Class {
     fn class_spec() -> ClassSpec
@@ -28,7 +28,7 @@ pub trait Class {
 }
 
 /// Outgoing signals: one variant per signal, whose snake_case name Godot sees.
-@deriver(derive_signals, uses: [SignalSpec, Param, Emission, GodotType, Variant, VariantType])
+@deriver(derive_signals, uses: [SignalSpec, Emission, GodotType, Variant, param])
 pub trait Signals {
     fn signals() -> Vec<SignalSpec>
     fn emission(s: Self) -> Emission
@@ -47,16 +47,20 @@ pub struct MethodAttrs {
 
 /// Exposes `fn T.name(s: T, ..)` to Godot. It may take a `bloodot.Me` right after `s` to reach
 /// its node. To back a property, mark the state parameter, since Blood takes no attributes on the
-/// function itself: `fn T.get_hp(@bloodot.Method(get: "hp") s: T) -> i64`. Emits `T.name_spec()` and
-/// `T.name_invoke(..)`, which the generated glue calls; the latter takes a `Me` if the method does.
+/// function itself: `fn T.get_hp(@bloodot.Method(get: "hp") s: T) -> i64`. Emits `T.name_slot()`,
+/// to connect it to a signal, and `T.name_spec()` and `T.name_invoke(..)`, which the generated glue
+/// calls; the last takes a `Me` if the method does.
+///
+/// A method that returns nothing may be called while its node is running another: it then runs as
+/// soon as that one is done.
 ///
 /// Two methods with the same short name cannot share a namespace, because the compiler reserves
 /// `Method_for_<name>` in it: give each class its own namespace (ADR-004).
 @deriver(
     derive_method,
     attrs: MethodAttrs,
-    outputs: ["fn {T}_spec", "fn {T}_invoke"],
-    uses: [MethodSpec, Param, GodotType, Variant, VariantType, arg],
+    outputs: ["fn {T}_spec", "fn {T}_invoke", "fn {T}_slot"],
+    uses: [MethodSpec, GodotType, Variant, Slot, Slot.of, arg, param, no_result],
 )
 pub trait Method {}
 
@@ -105,20 +109,22 @@ priv fn list(mut b: std.meta.Builder, items: Vec<std.meta.Expr>) -> std.meta.Exp
     std.meta.push_expr(mut b, .List { items: values, clause: .None })
 }
 
-/// `[Param { name, ty }, ..]` for the given names and types.
+/// `bloodot.param<ty>(name)`.
+priv fn param_expr(mut b: std.meta.Builder, s: std.meta.Schema, name: str, ty: std.meta.Ty) -> std.meta.Expr fails { std.meta.Refused } {
+    let def = std.meta.declared_use(s, "bloodot.param")?
+    let text = std.meta.str_lit(mut b, name)
+    call(mut b, def, [ty], [std.meta.read_arg(text)])
+}
+
+/// `[bloodot.param<ty>(name), ..]` for the given names and types.
 priv fn params_expr(
     mut b: std.meta.Builder,
     s: std.meta.Schema,
     names: Vec<str>,
     types: Vec<std.meta.Ty>,
 ) -> std.meta.Expr fails { std.meta.Refused } {
-    let param_def = std.meta.declared_use(s, "bloodot.Param")?
     let items: Vec<std.meta.Expr> = []
-    for i in 0..names.len() {
-        let name = std.meta.str_lit(mut b, names[i])
-        let ty = godot_call(mut b, s, types[i], "variant_type", [])?
-        items.push(std.meta.quote_record(mut b, param_def, [init("name", name), init("ty", ty)]))
-    }
+    for i in 0..names.len() { items.push(param_expr(mut b, s, names[i], types[i])?) }
     list(mut b, items)
 }
 
@@ -192,10 +198,9 @@ priv fn class_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             fail refused(f.name, "unknown hint `${hint}`: use `range:`, `enum:` or `flags:`")
         }
 
-        let pname = std.meta.str_lit(mut b, f.name)
-        let pty = godot_call(mut b, s, f.ty, "variant_type", [])?
+        let pvalue = param_expr(mut b, s, f.name, f.ty)?
         let phint = std.meta.str_lit(mut b, hint)
-        props.push(std.meta.quote_record(mut b, prop_def, [init("name", pname), init("ty", pty), init("hint", phint)]))
+        props.push(std.meta.quote_record(mut b, prop_def, [init("value", pvalue), init("hint", phint)]))
 
         let self_get = std.meta.param(mut b, 0)
         let place_get = std.meta.field_expr(mut b, self_get, f.name)
@@ -323,7 +328,8 @@ priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let b = std.meta.builder(s)
     let spec_def = std.meta.declared_use(s, "bloodot.MethodSpec")?
     let variant_def = std.meta.declared_use(s, "bloodot.Variant")?
-    let vt_def = std.meta.declared_use(s, "bloodot.VariantType")?
+    let slot_def = std.meta.declared_use(s, "bloodot.Slot")?
+    let slot_of = std.meta.declared_use(s, "bloodot.Slot.of")?
     let arg_def = std.meta.declared_use(s, "bloodot.arg")?
 
     // invoke(mut s, args) or invoke(mut s, me, args): forward each Godot argument, converted, to
@@ -370,15 +376,22 @@ priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let name_e = std.meta.str_lit(mut b, sig.name)
     let params_e = params_expr(mut b, s, names, types)?
     let returns_e = if returns_unit {
-        std.meta.enum_unit(mut b, vt_def, "Nil")
+        let none_def = std.meta.declared_use(s, "bloodot.no_result")?
+        call(mut b, none_def, [], [])
     } else {
-        godot_call(mut b, s, sig.return_type, "variant_type", [])?
+        param_expr(mut b, s, "", sig.return_type)?
     }
     let get_e = std.meta.str_lit(mut b, get)
     let set_e = std.meta.str_lit(mut b, set)
     let spec_body = std.meta.quote_record(mut b, spec_def, [
         init("name", name_e), init("params", params_e), init("returns", returns_e), init("get", get_e), init("set", set_e),
     ])
+
+    // slot() names the method for `connect`, with its argument types.
+    let tuple_ty = if types.len() == 0 { std.meta.push_ty(mut b, .Unit) } else { std.meta.push_ty(mut b, .Tuple { items: types.clone() }) }
+    let slot_ty = std.meta.push_ty(mut b, .Named { def: slot_def, args: [tuple_ty] })
+    let slot_name = std.meta.str_lit(mut b, sig.name)
+    let slot_body = call(mut b, slot_of, [tuple_ty], [std.meta.read_arg(slot_name)])
 
     let spec_ty = std.meta.named_ty(mut b, spec_def)
     let variant_ty = std.meta.named_ty(mut b, variant_def)
@@ -395,12 +408,15 @@ priv fn method_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     params.push(std.meta.ParamSig { name: "args", ty: args_ty, convention: .Read, attrs: [], refined: .None })
     std.meta.items(b, [
         std.meta.Item.Fn {
-            name: "${sig.name}_spec", params: [], return_type: spec_ty, needs: none, overflow: .Default, body: spec_body,
+            name: "${sig.name}_spec", params: [], return_type: spec_ty, needs: none.clone(), overflow: .Default, body: spec_body,
         },
         std.meta.Item.Fn {
             name: "${sig.name}_invoke",
             params,
             return_type: variant_ty, needs, overflow: .Default, body: invoke_body,
+        },
+        std.meta.Item.Fn {
+            name: "${sig.name}_slot", params: [], return_type: slot_ty, needs: none, overflow: .Default, body: slot_body,
         },
     ])
 }

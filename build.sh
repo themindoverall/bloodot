@@ -48,6 +48,8 @@ in_godot() { # project extension script
 }
 in_godot testbed/godot fixtures.gdextension verify_runtime.gd > .bloodot/runtime.log 2>&1 &
 runtime=$!
+in_godot testbed/godot fixtures.gdextension verify_wires.gd > .bloodot/wires.log 2>&1 &
+wires=$!
 # The demo is a project like any other: test it, play it for two seconds, and build what would ship.
 demo() {
     cd demo
@@ -69,12 +71,15 @@ bindgen/verify.sh > .bloodot/gd-verify.log 2>&1 &
 gd=$!
 status=0
 wait "$runtime" || status=1
+wait "$wires" || status=1
 wait "$demo" || status=1
 wait "$bridge" || status=1
 wait "$e2e" || status=1
 wait "$gd" || status=1
 echo "--- runtime tests (the errors are the ones under test)"
 cat .bloodot/runtime.log
+echo "--- signals, calls and arguments (the errors are the ones under test)"
+cat .bloodot/wires.log
 echo "--- demo tests"
 cat .bloodot/demo.log
 echo "--- bridge tests"
@@ -85,6 +90,7 @@ echo "--- generated bindings tests"
 cat .bloodot/gd-verify.log
 # --quit-after exits 0, so a pass needs each suite's own last line.
 grep -q "RUNTIME TESTS PASSED" .bloodot/runtime.log || status=1
+grep -q "WIRES TESTS PASSED" .bloodot/wires.log || status=1
 grep -q "DEMO TESTS PASSED" .bloodot/demo.log || status=1
 grep -q "BRIDGE TESTS PASSED" .bloodot/bridge.log || status=1
 grep -q "END-TO-END TESTS PASSED" .bloodot/e2e.log || status=1

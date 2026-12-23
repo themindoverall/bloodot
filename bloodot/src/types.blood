@@ -273,6 +273,18 @@ pub enum VariantType {
     Signal
     Dictionary
     Array
+    PackedByteArray
+    PackedInt32Array
+    PackedInt64Array
+    PackedFloat32Array
+    PackedFloat64Array
+    PackedStringArray
+    PackedVector2Array
+    PackedVector3Array
+    PackedColorArray
+    PackedVector4Array
+    /// Not one of Godot's: a parameter or result that takes any type.
+    Any
 }
 
 pub fn VariantType.to_i32(vt: VariantType) -> i32 {
@@ -306,6 +318,17 @@ pub fn VariantType.to_i32(vt: VariantType) -> i32 {
         .Signal => 26i32,
         .Dictionary => 27i32,
         .Array => 28i32,
+        .PackedByteArray => 29i32,
+        .PackedInt32Array => 30i32,
+        .PackedInt64Array => 31i32,
+        .PackedFloat32Array => 32i32,
+        .PackedFloat64Array => 33i32,
+        .PackedStringArray => 34i32,
+        .PackedVector2Array => 35i32,
+        .PackedVector3Array => 36i32,
+        .PackedColorArray => 37i32,
+        .PackedVector4Array => 38i32,
+        .Any => -1i32,
     }
 }
 
@@ -339,6 +362,17 @@ pub fn VariantType.from_i32(raw: i32) -> VariantType {
         26i32 => .Signal,
         27i32 => .Dictionary,
         28i32 => .Array,
+        29i32 => .PackedByteArray,
+        30i32 => .PackedInt32Array,
+        31i32 => .PackedInt64Array,
+        32i32 => .PackedFloat32Array,
+        33i32 => .PackedFloat64Array,
+        34i32 => .PackedStringArray,
+        35i32 => .PackedVector2Array,
+        36i32 => .PackedVector3Array,
+        37i32 => .PackedColorArray,
+        38i32 => .PackedVector4Array,
+        -1i32 => .Any,
         _ => .Nil,
     }
 }
@@ -364,12 +398,3 @@ pub fn PropertyHint.to_u32(h: PropertyHint) -> u32 {
         .Flags => 6u32,
     }
 }
-
-pub const PROPERTY_USAGE_NONE: u32 = 0u32
-pub const PROPERTY_USAGE_STORAGE: u32 = 2u32
-pub const PROPERTY_USAGE_EDITOR: u32 = 4u32
-pub const PROPERTY_USAGE_DEFAULT: u32 = 6u32
-
-pub const METHOD_FLAGS_DEFAULT: u32 = 1u32
-pub const METHOD_FLAG_CONST: u32 = 4u32
-pub const METHOD_FLAG_STATIC: u32 = 32u32

@@ -15,6 +15,9 @@ pub fn run(node: gd.Node2D) -> str needs { gd.Godot } {
     tree(node, mut c)
     references(node, mut c)
     singletons(mut c)
+    containers(node, mut c)
+    typed_arrays(node, mut c)
+    untyped(node, mut c)
     if c.failed.len() == 0u64 { "ok ${c.count}" } else { "FAILED: ${std.text.join(c.failed, "; ")}" }
 }
 
@@ -126,6 +129,116 @@ priv fn singletons(mut c: Checks) needs { gd.Godot } {
     engine.set_physics_ticks_per_second(75)
     c.expect(engine.get_physics_ticks_per_second() == 75, "singleton")
     c.expect(gd.Geometry2D.singleton().is_point_in_circle(bloodot.Vector2.zero(), bloodot.Vector2.new(3.0f32, 4.0f32), 5.5), "singleton with arguments")
+}
+
+/// Arguments and results that travel as bytes.
+priv fn containers(node: gd.Node2D, mut c: Checks) needs { gd.Godot } {
+    let parent = node.as_node()
+    let shape = gd.Polygon2D.new().add_to(parent)
+    shape.as_node().set_name("Shape")
+    let points: Vec<bloodot.Vector2> = [bloodot.Vector2.zero(), bloodot.Vector2.new(4.0f32, 0.0f32), bloodot.Vector2.new(0.0f32, 3.0f32)]
+    shape.set_polygon(points)
+    let back = shape.get_polygon()
+    c.expect(back.len() == 3 && back[2] == points[2], "PackedVector2Array")
+    shape.set_vertex_colors([bloodot.Color.white(), bloodot.Color.rgb(1.0f32, 0.0f32, 0.0f32)])
+    c.expect(shape.get_vertex_colors().len() == 2 && shape.get_vertex_colors()[1].g == 0.0f32, "PackedColorArray")
+    shape.set_polygons([bloodot.variant<Vec<i64>>([0, 1, 2])])
+    c.expect(shape.get_polygons()[0].to<Vec<i64>>() == .Some([0, 1, 2]), "Array")
+    let inside = gd.Geometry2D.singleton().triangulate_polygon(points)
+    c.expect(inside.len() == 3, "PackedInt32Array result")
+    c.expect(gd.Geometry2D.singleton().offset_polygon(points, 1.0).len() == 1, "Array of PackedVector2Array, enum defaults")
+
+    let raw = std.bytes.Bytes.new()
+    for i in 0u8..16u8 { raw.push_byte(i * 16u8) }
+    match move gd.Image.create_from_data(2, 2, false, .Rgba8, raw) {
+        .Some(image) => {
+            c.expect(image.get().get_data().view_of()[15] == 240u8, "PackedByteArray both ways")
+            image.release()
+        },
+        .None => c.expect(false, "PackedByteArray"),
+    }
+    let json = gd.JSON.parse_string("{\"hp\": 4, \"tags\": [\"a\", null]}")
+    let hp = match json { .Dict { value } => (value.get("hp") ?? bloodot.Variant.Nil).to<f64>(), _ => Option<f64>.None }
+    c.expect(hp == .Some(4.0), "Variant result holding a Dictionary")
+    c.expect(gd.JSON.stringify(json) == "{\"hp\":4.0,\"tags\":[\"a\",null]}", "Variant argument, and every default")
+    c.expect(gd.ClassDB.singleton().get_inheriters_from_class("Range").contains("Slider"), "PackedStringArray result")
+}
+
+priv fn typed_arrays(node: gd.Node2D, mut c: Checks) needs { gd.Godot } {
+    let parent = node.as_node()
+    let kids = parent.get_children()
+    c.expect(kids.len() == 4 && kids[0].get_name() == "Title", "Array of nodes")
+    parent.add_to_group("a group")
+    c.expect(parent.get_groups().contains("a group"), "Array of StringName")
+
+    let image = gd.Image.create_empty(4, 4, false, .Rgba8)
+    match move image {
+        .Some(one) => {
+            let array = gd.Texture2DArray.new()
+            let layered = array.get().as_image_texture_layered()
+            c.expect(layered.create_from_images([one.get(), one.get()]) == .Ok, "Array of resources")
+            c.expect(layered.as_texture_layered().get_layers() == 2, "and they arrive")
+            array.release()
+            c.expect(one.get().as_ref_counted().get_reference_count() == 1, "arrays of resources leak no references")
+            one.release()
+        },
+        .None => c.expect(false, "image"),
+    }
+
+    let input = gd.InputMap.singleton()
+    input.add_action("probe_jump")
+    let key = gd.InputEventKey.new()
+    key.get().set_keycode(.KeyA)
+    input.action_add_event("probe_jump", key.get().as_input_event())
+    let events = input.action_get_events("probe_jump")
+    c.expect(events.len() == 1, "Array of RefCounted objects")
+    for e in move events {
+        let as_key: Option<gd.Ref<gd.InputEventKey>> = gd.cast_ref(move e)
+        match move as_key {
+            .Some(k) => {
+                c.expect(k.get().get_keycode() == .KeyA, "cast_ref keeps the object")
+                k.release()
+            },
+            .None => c.expect(false, "cast_ref"),
+        }
+    }
+    input.erase_action("probe_jump")
+    // One is `key`; the other keeps the array's object alive until this call ends.
+    c.expect(key.get().as_ref_counted().get_reference_count() == 2, "releasing the array's references leaves ours")
+    key.release()
+}
+
+/// Calls by name.
+priv fn untyped(node: gd.Node2D, mut c: Checks) needs { gd.Godot } {
+    let o = node.as_object()
+    let _ = o.call("set_rotation", [bloodot.variant(0.25f64)])
+    c.expect(o.call("get_rotation").to<f64>() == .Some(0.25), "call by name")
+    o.set("position", bloodot.variant(bloodot.Vector2.new(12.5f32, -3.25f32)))
+    c.expect(o.get("position").to<bloodot.Vector2>() == .Some(bloodot.Vector2.new(12.5f32, -3.25f32)), "property by name")
+    o.set_meta("where", bloodot.variant(gd.Rect2i { position: bloodot.Vector2i { x: 1, y: 2 }, size: bloodot.Vector2i { x: 3, y: 4 } }))
+    let place: Option<gd.Rect2i> = o.get_meta("where").to()
+    c.expect(place is .Some(r) && r.size.y == 4, "a math type as a Variant")
+    c.expect(o.has_method("get_rotation") && !o.has_method("fly"), "has_method")
+    o.set_meta("self", bloodot.variant(node))
+    c.expect(gd.object(o.get_meta("self")) == .Some(o), "an object in a Variant")
+    let gone = gd.Node.new()
+    o.set_meta("gone", bloodot.variant(gone.get()))
+    gone.free()
+    c.expect(gd.object(o.get_meta("gone")) == .None, "a freed object in a Variant is None")
+    o.set_meta("gone", .Nil)
+    o.set_meta("self", .Nil)
+    let on_hide = gd.callable(node, "queue_redraw")
+    c.expect(o.connect("visibility_changed", on_hide.clone()) == .Ok && o.is_connected("visibility_changed", on_hide.clone()), "a Callable by name")
+    c.expect(o.emit_signal("visibility_changed") == .Ok, "emit_signal")
+    let found = o.get_signal_connection_list("visibility_changed")
+    c.expect(found.len() == 1, "Array of Dictionary")
+    let who = (found[0].get("callable") ?? bloodot.Variant.Nil).to<bloodot.Callable>()
+    c.expect(who == .Some(on_hide.clone()), "a Callable read back")
+    o.disconnect("visibility_changed", on_hide)
+    c.expect(node.as_canvas_item().signal_visibility_changed().value().name == "visibility_changed", "a signal as a value")
+    node.set_transform(gd.Transform2D {
+        x: bloodot.Vector2.new(0.0f32, 2.0f32), y: bloodot.Vector2.new(-3.0f32, 0.0f32), origin: bloodot.Vector2.new(12.5f32, -3.25f32),
+    })
 }
 
 /// Uses a handle after its node is gone. Must trap, not crash.

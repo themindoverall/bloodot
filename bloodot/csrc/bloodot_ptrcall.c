@@ -6,6 +6,7 @@
 
 #include "bloodot_c.h"
 #include "bloodot_ptrcall.h"
+#include "bloodot_value.h"
 #include "gdextension_interface.h"
 
 enum { MAX_ARGS = 16, MAX_RET_WORDS = 8, PAGE = 256, PAGES = 256, NAME = 96 };
@@ -29,13 +30,10 @@ static _Atomic(Page *) g_pages[PAGES];
 static _Thread_local uint64_t t_texts[MAX_ARGS];
 static _Thread_local char t_text_kinds[MAX_ARGS];
 static _Thread_local uint32_t t_text_count;
-static _Thread_local uint64_t t_result; /* a Godot String */
-static _Thread_local bool t_has_result;
 
 static struct {
     _Atomic bool ready;
     GDExtensionInterfaceStringNewWithUtf8CharsAndLen string_new;
-    GDExtensionInterfaceStringToUtf8Chars string_to_utf8;
     GDExtensionInterfaceStringNameNewWithUtf8CharsAndLen name_new;
     GDExtensionInterfaceClassdbGetMethodBind get_bind;
     GDExtensionInterfaceClassdbConstructObject3 construct;
@@ -43,9 +41,11 @@ static struct {
     GDExtensionInterfaceObjectGetInstanceId get_id;
     GDExtensionInterfaceObjectGetInstanceFromId from_id;
     GDExtensionInterfaceObjectMethodBindPtrcall ptrcall;
+    GDExtensionInterfaceObjectMethodBindCall call;
+    GDExtensionInterfaceVariantDestroy free_variant;
     GDExtensionInterfaceObjectDestroy destroy;
     GDExtensionPtrDestructor free_string, free_name, free_path;
-    GDExtensionPtrConstructor string_from_name, string_from_path, path_from_string;
+    GDExtensionPtrConstructor path_from_string;
     GDExtensionMethodBindPtr notification, is_class, reference, unreference;
 } api;
 
@@ -73,7 +73,6 @@ static bool load_api(void) {
     if (atomic_load_explicit(&api.ready, memory_order_acquire)) return true;
 #define LOAD(field, type, name) if (!(api.field = (type)bloodot_proc_address(name))) return false
     LOAD(string_new, GDExtensionInterfaceStringNewWithUtf8CharsAndLen, "string_new_with_utf8_chars_and_len");
-    LOAD(string_to_utf8, GDExtensionInterfaceStringToUtf8Chars, "string_to_utf8_chars");
     LOAD(name_new, GDExtensionInterfaceStringNameNewWithUtf8CharsAndLen, "string_name_new_with_utf8_chars_and_len");
     LOAD(get_bind, GDExtensionInterfaceClassdbGetMethodBind, "classdb_get_method_bind");
     LOAD(construct, GDExtensionInterfaceClassdbConstructObject3, "classdb_construct_object3");
@@ -81,6 +80,8 @@ static bool load_api(void) {
     LOAD(get_id, GDExtensionInterfaceObjectGetInstanceId, "object_get_instance_id");
     LOAD(from_id, GDExtensionInterfaceObjectGetInstanceFromId, "object_get_instance_from_id");
     LOAD(ptrcall, GDExtensionInterfaceObjectMethodBindPtrcall, "object_method_bind_ptrcall");
+    LOAD(call, GDExtensionInterfaceObjectMethodBindCall, "object_method_bind_call");
+    LOAD(free_variant, GDExtensionInterfaceVariantDestroy, "variant_destroy");
     LOAD(destroy, GDExtensionInterfaceObjectDestroy, "object_destroy");
     GDExtensionInterfaceVariantGetPtrDestructor dtor;
     GDExtensionInterfaceVariantGetPtrConstructor ctor;
@@ -91,8 +92,6 @@ static bool load_api(void) {
     api.free_name = dtor(GDEXTENSION_VARIANT_TYPE_STRING_NAME);
     api.free_path = dtor(GDEXTENSION_VARIANT_TYPE_NODE_PATH);
     /* Constructor numbers are the `index` fields in extension_api.json. */
-    api.string_from_name = ctor(GDEXTENSION_VARIANT_TYPE_STRING, 2);
-    api.string_from_path = ctor(GDEXTENSION_VARIANT_TYPE_STRING, 3);
     api.path_from_string = ctor(GDEXTENSION_VARIANT_TYPE_NODE_PATH, 2);
     api.notification = find_bind("Object", "notification", 4023243586LL);
     api.is_class = find_bind("Object", "is_class", 2619796661LL);
@@ -114,6 +113,8 @@ static const char *word(const char *s, char *out, size_t cap) {
     return s;
 }
 
+static bool is_method(char op) { return op == 'm' || op == 'M' || op == 'x'; }
+
 static bool is_text(char kind) { return kind == 's' || kind == 'n' || kind == 'p'; }
 
 static bool parse(const uint8_t *spec, size_t len, Entry *e) {
@@ -124,7 +125,7 @@ static bool parse(const uint8_t *spec, size_t len, Entry *e) {
     memset(e, 0, sizeof(*e));
     e->op = text[0];
     const char *s = word(text + 1, e->cls, NAME);
-    if (e->op != 'm' && e->op != 'M') return true;
+    if (!is_method(e->op)) return true;
 
     s = word(s, e->method, NAME);
     s = word(s, hash, sizeof(hash));
@@ -136,7 +137,7 @@ static bool parse(const uint8_t *spec, size_t len, Entry *e) {
         if (is_text(*p)) e->text_kinds[e->text_count++] = *p;
         else if (*p == 'O') e->arg_words += 2;
         else if (*p >= '1' && *p <= '8') e->arg_words += (uint8_t)(*p - '0');
-        else return false;
+        else if (bloodot_value_type(*p) < 0) return false;
     }
     if (*p != '>') return false;
     e->ret = p[1];
@@ -168,7 +169,7 @@ static Entry *lookup(uint32_t id, const uint8_t *spec, size_t len) {
         free(made);
         return NULL;
     }
-    if ((made->op == 'm' || made->op == 'M') && !made->bind) {
+    if (is_method(made->op) && !made->bind) {
         /* Not cached: a class can be registered later (editor and extension classes). */
         fail("bloodot_missing_method", made, "this Godot build has no such method; regenerate `gd`");
         free(made);
@@ -221,6 +222,8 @@ uint8_t bloodot_ptrcall_text(
     return 1;
 }
 
+static const char BAD_VALUE[] = "an argument holds a freed object, a lambda, or more than 64 nested arrays";
+
 static void put_object(GDExtensionObjectPtr obj, uint64_t *ret) {
     ret[0] = obj ? (uint64_t)api.get_id(obj) : 0;
     ret[1] = (uint64_t)(uintptr_t)obj;
@@ -237,55 +240,127 @@ static GDExtensionObjectPtr live(uint64_t id, uint64_t ptr) {
 #endif
 }
 
+static int32_t text_type(char kind) {
+    if (kind == 's') return GDEXTENSION_VARIANT_TYPE_STRING;
+    return kind == 'n' ? GDEXTENSION_VARIANT_TYPE_STRING_NAME : GDEXTENSION_VARIANT_TYPE_NODE_PATH;
+}
+
 static uint8_t call_method(
-    const Entry *e, GDExtensionObjectPtr obj, const uint64_t *args, uint64_t *ret, size_t ret_len
+    const Entry *e, GDExtensionObjectPtr obj, const uint64_t *args, BloodotReader blob, uint64_t *ret, size_t ret_len
 ) {
     uint64_t texts[MAX_ARGS];
     GDExtensionObjectPtr objects[MAX_ARGS];
+    BloodotSlot values[MAX_ARGS]; /* those from the blob, by argument number */
     GDExtensionConstTypePtr ptrs[MAX_ARGS];
     memcpy(texts, t_texts, e->text_count * sizeof(uint64_t));
     t_text_count = 0;
 
-    uint32_t text = 0;
+    uint32_t text = 0, done = 0;
     uint8_t status = BLOODOT_CALL_OK;
-    for (uint32_t i = 0; i < e->arg_count; i++) {
-        char kind = e->args[i];
+    for (; done < e->arg_count && status == BLOODOT_CALL_OK; done++) {
+        char kind = e->args[done];
         if (kind == 'O') {
-            objects[i] = args[0] ? live(args[0], args[1]) : NULL;
-            if (args[0] && !objects[i]) status = fail("dead_object", e, "an object argument was already freed");
-            ptrs[i] = &objects[i];
+            objects[done] = args[0] ? live(args[0], args[1]) : NULL;
+            if (args[0] && !objects[done]) status = fail("dead_object", e, "an object argument was already freed");
+            ptrs[done] = &objects[done];
             args += 2;
         } else if (is_text(kind)) {
-            ptrs[i] = &texts[text++];
-        } else {
-            ptrs[i] = args;
+            ptrs[done] = &texts[text++];
+        } else if (kind >= '1' && kind <= '8') {
+            ptrs[done] = args;
             args += kind - '0';
+        } else {
+            ptrs[done] = &values[done];
+            if (!bloodot_value_read(&blob, bloodot_value_type(kind), &values[done])) {
+                status = fail("bad_value", e, BAD_VALUE);
+                break;
+            }
         }
     }
     if (status == BLOODOT_CALL_OK) {
         /* Zeroed: Godot assigns into String and Ref results, so they must start valid. */
-        uint64_t out[MAX_RET_WORDS] = {0};
-        api.ptrcall(e->bind, obj, ptrs, e->ret == 'v' ? NULL : out);
+        BloodotSlot out = {{0}};
+        int32_t type = bloodot_value_type(e->ret);
+        if (type >= 0) bloodot_value_init(type, &out);
+        api.ptrcall(e->bind, obj, ptrs, e->ret == 'v' ? NULL : &out);
         if (e->ret == 'O') {
-            put_object((GDExtensionObjectPtr)(uintptr_t)out[0], ret);
+            put_object((GDExtensionObjectPtr)(uintptr_t)out.words[0], ret);
         } else if (is_text(e->ret)) {
-            uint64_t str = out[0];
-            if (e->ret != 's') {
-                GDExtensionConstTypePtr from[1] = { &out[0] };
-                str = 0;
-                (e->ret == 'n' ? api.string_from_name : api.string_from_path)(&str, from);
-                free_text(e->ret, &out[0]);
-            }
-            if (t_has_result) api.free_string(&t_result);
-            t_result = str;
-            t_has_result = true;
-            ret[0] = (uint64_t)api.string_to_utf8(&t_result, NULL, 0);
+            BloodotBytes *bytes = bloodot_out();
+            bloodot_value_write_chars(bytes, text_type(e->ret), &out);
+            free_text(e->ret, &out.words[0]);
+            ret[0] = bytes->len;
             status = BLOODOT_CALL_TEXT;
+        } else if (type >= 0) {
+            BloodotBytes *bytes = bloodot_out();
+            bloodot_value_write(bytes, type, &out);
+            bloodot_value_free(type, &out);
+            ret[0] = bytes->len;
+            status = BLOODOT_CALL_BLOB;
         } else if (e->ret != 'v') {
-            memcpy(ret, out, ret_len * sizeof(uint64_t));
+            memcpy(ret, out.words, ret_len * sizeof(uint64_t));
         }
     }
+    for (uint32_t i = 0; i < done; i++) {
+        int32_t type = bloodot_value_type(e->args[i]);
+        if (type >= 0) bloodot_value_free(type, &values[i]);
+    }
     for (uint32_t i = 0; i < e->text_count; i++) free_text(e->text_kinds[i], &texts[i]);
+    return status;
+}
+
+static uint8_t fail_call(const Entry *e, const void *first, const GDExtensionCallError *err) {
+    /* The first argument is the name of what is being called, except for GDScript.new. */
+    char what[160] = "", why[256];
+    BloodotBytes name = {0};
+    if (first) bloodot_value_write(&name, BLOODOT_VALUE_ANY, first);
+    if (name.len > 5 && (name.data[0] == GDEXTENSION_VARIANT_TYPE_STRING || name.data[0] == GDEXTENSION_VARIANT_TYPE_STRING_NAME)) {
+        snprintf(what, sizeof(what), "\"%.*s\": ", (int)(name.len - 5), (const char *)name.data + 5);
+    }
+    free(name.data);
+    switch (err->error) {
+        case GDEXTENSION_CALL_ERROR_INVALID_METHOD: snprintf(why, sizeof(why), "%sno such method", what); break;
+        case GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT:
+            snprintf(why, sizeof(why), "%sargument %d has the wrong type", what, err->argument + 1); break;
+        case GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS:
+        case GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS:
+            snprintf(why, sizeof(why), "%sit takes %d arguments", what, err->expected); break;
+        default: snprintf(why, sizeof(why), "%sGodot refused the call (error %d)", what, (int)err->error);
+    }
+    return fail("bad_call", e, why);
+}
+
+static uint8_t call_variadic(const Entry *e, GDExtensionObjectPtr obj, BloodotReader blob, uint64_t *ret) {
+    uint32_t n = bloodot_value_count(&blob), done = 0;
+    if (n > (size_t)(blob.end - blob.at)) return fail("bloodot_bad_spec", e, "wrong argument count");
+    BloodotSlot *values = calloc(n + 1u, sizeof(*values));
+    GDExtensionConstVariantPtr *ptrs = calloc(n + 1u, sizeof(*ptrs));
+    uint8_t status = values && ptrs ? BLOODOT_CALL_OK : BLOODOT_CALL_FAILED;
+    for (; status == BLOODOT_CALL_OK && done < n; done++) {
+        ptrs[done] = values + done;
+        if (!bloodot_value_read(&blob, BLOODOT_VALUE_ANY, values + done)) {
+            status = fail("bad_value", e, BAD_VALUE);
+            break;
+        }
+    }
+    if (status == BLOODOT_CALL_OK) {
+        BloodotSlot out;
+        GDExtensionCallError err = {0};
+        bloodot_value_init(BLOODOT_VALUE_ANY, &out);
+        api.call(e->bind, obj, ptrs, n, &out, &err);
+        if (err.error != GDEXTENSION_CALL_OK) {
+            status = fail_call(e, n ? ptrs[0] : NULL, &err);
+        } else if (e->ret != 'v') {
+            BloodotBytes *bytes = bloodot_out();
+            bloodot_value_write(bytes, BLOODOT_VALUE_ANY, &out);
+            ret[0] = bytes->len;
+            status = BLOODOT_CALL_BLOB;
+        }
+        api.free_variant(&out);
+    }
+    for (uint32_t i = 0; i < done; i++) api.free_variant(values + i);
+    free(ptrs);
+    free(values);
     return status;
 }
 
@@ -306,6 +381,7 @@ uint8_t bloodot_ptrcall(
     uint32_t id, const uint8_t *spec, size_t spec_len,
     uint64_t obj_id, uint64_t obj_ptr,
     const uint64_t *args, size_t args_len,
+    const uint8_t *blob, size_t blob_len,
     uint64_t *ret, size_t ret_len
 ) {
     Entry *e = lookup(id, spec, spec_len);
@@ -313,8 +389,13 @@ uint8_t bloodot_ptrcall(
     if (ret_len != MAX_RET_WORDS) return fail("bloodot_bad_spec", e, "wrong result size");
 
     GDExtensionObjectPtr obj = NULL;
+    if (e->op == 'l') {
+        ret[0] = obj_id && api.from_id((GDObjectInstanceID)obj_id);
+        return BLOODOT_CALL_OK;
+    }
     if (e->op != 'M' && e->op != 's' && e->op != 'c') {
-        obj = live(obj_id, obj_ptr);
+        /* A cast is where an identity becomes a handle, so it never trusts the pointer. */
+        obj = e->op == 't' ? (obj_id ? api.from_id((GDObjectInstanceID)obj_id) : NULL) : live(obj_id, obj_ptr);
         if (!obj) return fail("dead_object", e, "the object was already freed");
     }
     switch (e->op) {
@@ -324,7 +405,9 @@ uint8_t bloodot_ptrcall(
             if (args_len != e->arg_words || t_text_count != e->text_count) {
                 return fail("bloodot_bad_spec", e, "wrong argument count");
             }
-            return call_method(e, obj, args, ret, ret_len);
+            return call_method(e, obj, args, (BloodotReader){ blob, blob + blob_len }, ret, ret_len);
+        case 'x':
+            return call_variadic(e, obj, (BloodotReader){ blob, blob + blob_len }, ret);
         case 's': {
             uint64_t name = 0;
             api.name_new(&name, e->cls, (GDExtensionInt)strlen(e->cls));
@@ -352,6 +435,8 @@ uint8_t bloodot_ptrcall(
         case '+':
         case '-': {
             uint64_t yes = 0;
+            /* Godot marks the ids of RefCounted objects with the top bit. */
+            if (!(obj_id >> 63)) return fail("bloodot_bad_spec", e, "the object is not reference counted");
             api.ptrcall(e->op == '+' ? api.reference : api.unreference, obj, NULL, &yes);
             /* unreference() returns true when that was the last reference. */
             if (e->op == '-' && (uint8_t)yes) api.destroy(obj);
@@ -363,13 +448,6 @@ uint8_t bloodot_ptrcall(
         default:
             return fail("bloodot_bad_spec", e, "unknown operation");
     }
-}
-
-void bloodot_ptrcall_take_text(uint8_t *buf, size_t buf_len) {
-    if (!t_has_result) return;
-    if (buf && buf_len) api.string_to_utf8(&t_result, (char *)buf, (GDExtensionInt)buf_len);
-    api.free_string(&t_result);
-    t_has_result = false;
 }
 
 uint64_t bloodot_ptrcall_object_id(uint64_t obj_ptr) {

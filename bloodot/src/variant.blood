@@ -1,16 +1,48 @@
 namespace bloodot
 
-/// An owned Godot value at a dynamic boundary: method arguments, returns, properties and signals.
+/// Any Godot value. It is what an untyped call takes and returns, such as `call` on an object with
+/// a GDScript script. [[variant]] makes one and [[Variant.to]] reads one:
+///
+///     let left = enemy.call("hit", [bloodot.variant(10i64)]).to<i64>() ?? 0
+@derive(std.Eq)
 pub enum Variant {
     Nil
     Bool { value: bool }
     Int { value: i64 }
     Float { value: f64 }
+    /// A String, StringName or NodePath.
     Str { value: str }
     Vector2 { value: Vector2 }
     Vector3 { value: Vector3 }
     Color { value: Color }
+    /// Any other math type, or a RID, laid out as in Godot. The types of `gd` convert to it.
+    Math { ty: VariantType, words: [u64; 8] }
+    /// Never null: a null object is `Nil`. `gd.object` turns it into a handle.
+    Object { value: ObjectRef }
+    Callable { value: Callable }
+    Signal { value: SignalRef }
+    List { items: Vec<Variant> }
+    Dict { value: Dict }
+    PackedBytes { items: Vec<u8> }
+    PackedInt32 { items: Vec<i32> }
+    PackedInt64 { items: Vec<i64> }
+    PackedFloat32 { items: Vec<f32> }
+    PackedFloat64 { items: Vec<f64> }
+    PackedStrings { items: Vec<str> }
+    PackedVector2 { items: Vec<Vector2> }
+    PackedVector3 { items: Vec<Vector3> }
+    PackedColors { items: Vec<Color> }
+    /// Four numbers for each vector.
+    PackedVector4 { items: Vec<f32> }
 }
+
+/// `v` as a Godot value.
+pub fn variant<T: GodotType>(v: T) -> Variant { GodotType.to_variant(v) }
+
+/// The value as a `T`; `None` if it is something else.
+pub fn Variant.to<T: GodotType>(v: Variant) -> Option<T> { GodotType.from_variant(v) }
+
+pub fn Variant.is_nil(v: Variant) -> bool { v is .Nil }
 
 pub fn Variant.type_name(v: Variant) -> str {
     match v {
@@ -22,8 +54,90 @@ pub fn Variant.type_name(v: Variant) -> str {
         .Vector2 { .. } => "Vector2",
         .Vector3 { .. } => "Vector3",
         .Color { .. } => "Color",
+        .Math { .. } => "math",
+        .Object { .. } => "Object",
+        .Callable { .. } => "Callable",
+        .Signal { .. } => "Signal",
+        .List { .. } => "Array",
+        .Dict { .. } => "Dictionary",
+        .PackedBytes { .. } => "PackedByteArray",
+        .PackedInt32 { .. } => "PackedInt32Array",
+        .PackedInt64 { .. } => "PackedInt64Array",
+        .PackedFloat32 { .. } => "PackedFloat32Array",
+        .PackedFloat64 { .. } => "PackedFloat64Array",
+        .PackedStrings { .. } => "PackedStringArray",
+        .PackedVector2 { .. } => "PackedVector2Array",
+        .PackedVector3 { .. } => "PackedVector3Array",
+        .PackedColors { .. } => "PackedColorArray",
+        .PackedVector4 { .. } => "PackedVector4Array",
     }
 }
+
+/// Which object a value refers to. It may be gone by the time it is used, and nothing can be
+/// called on it: `gd.object` checks it and gives a handle.
+pub struct ObjectRef {
+    priv id: u64
+    priv ptr: u64
+    /// The class C found it to be, or empty if nobody has asked. A handle type trusts this, so
+    /// only [[ObjectRef.checked]] sets it.
+    priv class: str
+}
+
+/// Names the object with this instance id. Any number is safe: it is looked up at each use.
+pub fn ObjectRef.new(id: u64) -> ObjectRef { ObjectRef { id, ptr: 0u64, class: "" } }
+
+pub fn ObjectRef.id(o: ObjectRef) -> u64 { o.id }
+
+/// The same object, known to be a `class`. Used by glue on arguments C has checked.
+pub fn ObjectRef.checked(o: ObjectRef, class: str) -> ObjectRef needs { Raw } {
+    ObjectRef { id: o.id, ptr: o.ptr, class: class.clone() }
+}
+
+impl std.Eq for ObjectRef {
+    fn eq(a: ObjectRef, b: ObjectRef) -> bool { a.id == b.id }
+}
+
+/// A method of an object, to be called later. `gd.callable(node, "method")` makes one; for a Blood
+/// method, `connect` with its slot instead. It cannot hold a GDScript lambda.
+@derive(std.Eq)
+pub struct Callable { pub object: u64, pub method: str }
+
+/// The empty callable, which is what most optional ones default to.
+pub fn Callable.none() -> Callable { Callable { object: 0u64, method: "" } }
+
+pub fn Callable.is_none(c: Callable) -> bool { c.object == 0u64 }
+
+/// A signal of an object, as a value.
+@derive(std.Eq)
+pub struct SignalRef { pub object: u64, pub name: str }
+
+/// A Dictionary, in Godot's order.
+@derive(std.Eq)
+pub struct Dict { pub entries: Vec<(Variant, Variant)> }
+
+pub fn Dict.new() -> Dict { Dict { entries: [] } }
+
+/// The value under the text key `key`.
+pub fn Dict.get(d: Dict, key: str) -> Option<Variant> {
+    for e in d.entries {
+        if e.0 is .Str { value } { if value == key { return .Some(e.1.clone()) } }
+    }
+    .None
+}
+
+/// Sets the value under the text key `key`.
+pub fn Dict.set<T: GodotType>(mut d: Dict, key: str, v: T) {
+    let k: Variant = .Str { value: key.clone() }
+    for i in 0..d.entries.len() {
+        if d.entries[i].0 == k {
+            d.entries[i].1 = variant(v)
+            return
+        }
+    }
+    d.entries.push((k, variant(v)))
+}
+
+// -------- conversion --------
 
 /// A Blood type that can cross into Godot. Derived properties, methods and signals accept only
 /// types that implement it, so an unsupported field or parameter is a compile error.
@@ -33,6 +147,64 @@ pub trait GodotType {
     fn variant_type() -> VariantType
     fn to_variant(v: Self) -> Variant
     fn from_variant(v: Variant) -> Option<Self>
+    /// The Godot class of a handle, or of the handles in a list.
+    fn object_class() -> str { "" }
+    /// Whether null is one of its values.
+    fn optional() -> bool { false }
+}
+
+impl GodotType for Variant {
+    fn variant_type() -> VariantType { .Any }
+    fn to_variant(v: Self) -> Variant { v.clone() }
+    fn from_variant(v: Variant) -> Option<Variant> { .Some(v.clone()) }
+}
+
+/// Godot's null is `None`.
+impl<T: GodotType> GodotType for Option<T> {
+    fn variant_type() -> VariantType { GodotType.variant_type<T>() }
+    fn to_variant(v: Self) -> Variant {
+        match v { .Some(x) => GodotType.to_variant(x), .None => .Nil }
+    }
+    fn from_variant(v: Variant) -> Option<Option<T>> {
+        if v is .Nil { return .Some(.None) }
+        let found: Option<T> = GodotType.from_variant(v)
+        match move found { .Some(x) => .Some(.Some(move x)), .None => .None }
+    }
+    fn object_class() -> str { GodotType.object_class<T>() }
+    fn optional() -> bool { true }
+}
+
+/// An Array. Reads any packed array too.
+impl<T: GodotType> GodotType for Vec<T> {
+    fn variant_type() -> VariantType { .Array }
+    fn to_variant(v: Self) -> Variant { .List { items: [GodotType.to_variant(x) for x in v] } }
+    fn from_variant(v: Variant) -> Option<Vec<T>> {
+        let .Some(items) = v.items() else { return .None }
+        let out: Vec<T> = []
+        for i in items {
+            let found: Option<T> = GodotType.from_variant(i)
+            match move found { .Some(x) => out.push(move x), .None => return .None }
+        }
+        .Some(move out)
+    }
+    fn object_class() -> str { GodotType.object_class<T>() }
+}
+
+/// The items of an Array or a packed array; `None` for any other value.
+pub fn Variant.items(v: Variant) -> Option<Vec<Variant>> {
+    match v {
+        .List { items } => .Some(items.clone()),
+        .PackedBytes { items } => .Some([Variant.Int { value: b.to_i64() } for b in items]),
+        .PackedInt32 { items } => .Some([Variant.Int { value: x.to_i64() } for x in items]),
+        .PackedInt64 { items } => .Some([variant(x) for x in items]),
+        .PackedFloat32 { items } => .Some([variant(x) for x in items]),
+        .PackedFloat64 { items } => .Some([variant(x) for x in items]),
+        .PackedStrings { items } => .Some([variant(x) for x in items]),
+        .PackedVector2 { items } => .Some([variant(x) for x in items]),
+        .PackedVector3 { items } => .Some([variant(x) for x in items]),
+        .PackedColors { items } => .Some([variant(x) for x in items]),
+        _ => .None,
+    }
 }
 
 impl GodotType for bool {
@@ -53,9 +225,16 @@ impl GodotType for i64 {
     fn from_variant(v: Variant) -> Option<i64> {
         match v {
             .Int { value } => .Some(value),
+            .Bool { value } => .Some(if value { 1 } else { 0 }),
+            .Float { value } => whole(value),
             _ => .None,
         }
     }
+}
+
+/// Drops the fraction, as GDScript does when it passes a float for an int.
+priv fn whole(x: f64) -> Option<i64> {
+    if x > -9.2e18 && x < 9.2e18 { .Some(x.to_i64()) } else { .None }
 }
 
 impl GodotType for f64 {
@@ -86,10 +265,7 @@ impl GodotType for str {
     fn variant_type() -> VariantType { .String }
     fn to_variant(v: Self) -> Variant { .Str { value: v.clone() } }
     fn from_variant(v: Variant) -> Option<str> {
-        match v {
-            .Str { value } => .Some(value.clone()),
-            _ => .None,
-        }
+        match v { .Str { value } => .Some(value.clone()), _ => .None }
     }
 }
 
@@ -97,10 +273,7 @@ impl GodotType for Vector2 {
     fn variant_type() -> VariantType { .Vector2 }
     fn to_variant(v: Self) -> Variant { .Vector2 { value: v } }
     fn from_variant(v: Variant) -> Option<Vector2> {
-        match v {
-            .Vector2 { value } => .Some(value),
-            _ => .None,
-        }
+        match v { .Vector2 { value } => .Some(value), _ => .None }
     }
 }
 
@@ -108,10 +281,7 @@ impl GodotType for Vector3 {
     fn variant_type() -> VariantType { .Vector3 }
     fn to_variant(v: Self) -> Variant { .Vector3 { value: v } }
     fn from_variant(v: Variant) -> Option<Vector3> {
-        match v {
-            .Vector3 { value } => .Some(value),
-            _ => .None,
-        }
+        match v { .Vector3 { value } => .Some(value), _ => .None }
     }
 }
 
@@ -119,9 +289,56 @@ impl GodotType for Color {
     fn variant_type() -> VariantType { .Color }
     fn to_variant(v: Self) -> Variant { .Color { value: v } }
     fn from_variant(v: Variant) -> Option<Color> {
+        match v { .Color { value } => .Some(value), _ => .None }
+    }
+}
+
+impl GodotType for Vector2i {
+    fn variant_type() -> VariantType { .Vector2i }
+    @overflow(wrap)
+    fn to_variant(v: Self) -> Variant {
+        let w: [u64; 8] = [0u64; 8]
+        w[0] = v.x.to_u32().to_u64() | (v.y.to_u32().to_u64() << 32u64)
+        .Math { ty: .Vector2i, words: w }
+    }
+    @overflow(wrap)
+    fn from_variant(v: Variant) -> Option<Vector2i> {
         match v {
-            .Color { value } => .Some(value),
+            .Math { ty: .Vector2i, words } => .Some(Vector2i { x: words[0].to_u32().to_i32(), y: (words[0] >> 32u64).to_u32().to_i32() }),
             _ => .None,
         }
+    }
+}
+
+impl GodotType for Callable {
+    fn variant_type() -> VariantType { .Callable }
+    fn to_variant(v: Self) -> Variant { .Callable { value: v.clone() } }
+    fn from_variant(v: Variant) -> Option<Callable> {
+        match v { .Callable { value } => .Some(value.clone()), _ => .None }
+    }
+}
+
+impl GodotType for SignalRef {
+    fn variant_type() -> VariantType { .Signal }
+    fn to_variant(v: Self) -> Variant { .Signal { value: v.clone() } }
+    fn from_variant(v: Variant) -> Option<SignalRef> {
+        match v { .Signal { value } => .Some(value.clone()), _ => .None }
+    }
+}
+
+impl GodotType for Dict {
+    fn variant_type() -> VariantType { .Dictionary }
+    fn to_variant(v: Self) -> Variant { .Dict { value: v.clone() } }
+    fn from_variant(v: Variant) -> Option<Dict> {
+        match v { .Dict { value } => .Some(value.clone()), _ => .None }
+    }
+}
+
+/// A PackedByteArray.
+impl GodotType for std.bytes.Bytes {
+    fn variant_type() -> VariantType { .PackedByteArray }
+    fn to_variant(v: Self) -> Variant { .PackedBytes { items: v.clone().into_vec() } }
+    fn from_variant(v: Variant) -> Option<std.bytes.Bytes> {
+        match v { .PackedBytes { items } => .Some(std.bytes.Bytes.from_vec(items.clone())), _ => .None }
     }
 }

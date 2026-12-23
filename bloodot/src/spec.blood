@@ -1,14 +1,26 @@
 namespace bloodot
 
-/// Typed argument descriptor for a bound Godot method or signal.
+/// A parameter, result or field, as Godot is told about it.
 pub struct Param {
     pub name: str
     pub ty: VariantType
+    /// The class of an object, or of the objects in an Array.
+    pub class: str
+    pub optional: bool
 }
 
-pub fn Param.new(name: str, ty: VariantType) -> Param {
-    Param { name: name.clone(), ty }
+/// The description of a `T` called `name`.
+pub fn param<T: GodotType>(name: str) -> Param {
+    Param {
+        name: name.clone(),
+        ty: GodotType.variant_type<T>(),
+        class: GodotType.object_class<T>(),
+        optional: GodotType.optional<T>(),
+    }
 }
+
+/// What a method that returns nothing returns.
+pub fn no_result() -> Param { Param { name: "", ty: .Nil, class: "", optional: false } }
 
 /// Name and base of a Godot class written with `@derive(bloodot.Class)`.
 pub struct ClassSpec {
@@ -18,8 +30,7 @@ pub struct ClassSpec {
 
 /// An exported field. `hint` is `kind:args`, for example `range:1,600,1`.
 pub struct PropSpec {
-    pub name: str
-    pub ty: VariantType
+    pub value: Param
     pub hint: str
 }
 
@@ -27,7 +38,7 @@ pub struct PropSpec {
 pub struct MethodSpec {
     pub name: str
     pub params: Vec<Param>
-    pub returns: VariantType
+    pub returns: Param
     pub get: str
     pub set: str
 }

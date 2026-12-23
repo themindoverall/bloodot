@@ -29,14 +29,22 @@ priv const SAMPLE: str = """
   "global_enums": [{"name": "Error", "values": [{"name": "OK", "value": 0}, {"name": "ERR_OLD", "value": 0}]}],
   "utility_functions": [], "builtin_classes": [], "singletons": [{"name": "Sky", "type": "Sky"}],
   "classes": [
-    {"name": "Base", "is_refcounted": false, "is_instantiable": false},
+    {"name": "Base", "is_refcounted": false, "is_instantiable": false,
+     "signals": [{"name": "hit", "arguments": [{"name": "by", "type": "Base"}]}, {"name": "died"}]},
     {"name": "Sky", "inherits": "Base", "is_refcounted": true, "is_instantiable": true, "methods": [
       {"name": "set_color", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 7,
        "arguments": [{"name": "type", "type": "Color"}, {"name": "tag", "type": "StringName"}]},
       {"name": "next", "is_vararg": false, "is_static": true, "is_virtual": false, "hash": 8,
        "return_value": {"type": "Sky"}, "arguments": [{"name": "from", "type": "Base", "meta": "required"}]},
       {"name": "watch", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 9,
-       "arguments": [{"name": "a", "type": "Callable"}, {"name": "b", "type": "Callable"}]},
+       "arguments": [{"name": "a", "type": "void*"}, {"name": "b", "type": "void*"}]},
+      {"name": "fill", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 10,
+       "return_value": {"type": "typedarray::Sky"}, "arguments": [
+         {"name": "points", "type": "PackedVector2Array"}, {"name": "at", "type": "Vector2", "default_value": "Vector2(0, 1)"},
+         {"name": "scale", "type": "float", "default_value": "2"}, {"name": "tag", "type": "StringName", "default_value": "&\\"\\""},
+         {"name": "done", "type": "Callable", "default_value": "Callable()"}]},
+      {"name": "call", "is_vararg": true, "is_static": false, "is_virtual": false, "hash": 11,
+       "return_value": {"type": "Variant"}, "arguments": [{"name": "method", "type": "StringName"}]},
       {"name": "_draw", "is_vararg": false, "is_static": false, "is_virtual": true}
     ]}
   ]
@@ -55,10 +63,16 @@ test "a class renders its methods, and what it cannot render is counted" {
     assert sky.contains("pub fn Sky.new() -> Ref<Sky>")
     assert sky.contains("pub fn Sky.singleton() -> Sky")
     assert sky.contains("pub fn Sky.as_base(this: Sky) -> Base")
-    assert sky.contains("// Not generated: watch (Callable)")
+    assert sky.contains("// Not generated: watch (raw pointer)")
+    assert sky.contains("pub fn Sky.fill(this: Sky, points: Vec<bloodot.Vector2>, at: bloodot.Vector2 = bloodot.Vector2 { x: 0.0, y: 1.0 }, scale: f64 = 2.0, tag: str = \"\", done: bloodot.Callable = bloodot.Callable.none()) -> Vec<Ref<Sky>>")
+    assert sky.contains("    blob_.packed_vector2(points)\n    blob_.callable(done)\n    refs_of(run_blob(")
+    assert sky.contains("\"m Sky fill 10 x11nC>A\"")
+    assert sky.contains("pub fn Sky.call(this: Sky, method: str, args: Vec<bloodot.Variant> = []) -> bloodot.Variant")
+    assert files[1].text.contains("pub fn Base.signal_hit(this: Base) -> Signal<(Base,)> { signal_at(this.o, \"hit\") }")
+    assert files[1].text.contains("pub fn Base.signal_died(this: Base) -> Signal<()>")
     assert files[0].text.contains("pub const Error.ErrOld: Error = .Ok")
 
-    assert coverage.methods == 3u64 && coverage.generated == 2u64
+    assert coverage.methods == 5u64 && coverage.generated == 4u64 && coverage.signals == 2u64 && coverage.defaults == 4u64
     assert coverage.virtual_methods == 1u64
     assert coverage.missing_total == 1u64 && coverage.missing[0].method == "Sky.watch"
     assert coverage.missing_by_type[0].methods == 1u64

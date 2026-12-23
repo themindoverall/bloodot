@@ -24,6 +24,9 @@ priv fn i(w: [u64], n: u64) -> i32 { (w[n / 2u64] >> (32u64 * (n % 2u64))).to_u3
 @derive(Copy, Eq)
 pub struct Rid { priv raw: u64 }
 
+/// The empty resource handle, which is the default of most optional ones.
+pub fn Rid.none() -> Rid { Rid { raw: 0u64 } }
+
 impl Pod for Rid {
     fn word(this: Rid, i: u64) -> u64 { this.raw }
     fn from_words(w: [u64]) -> Rid { Rid { raw: w[0] } }
@@ -267,4 +270,97 @@ impl Pod for Projection {
     fn from_words(w: [u64]) -> Projection {
         Projection { x: Vector4 { x: f(w, 0u64), y: f(w, 1u64), z: f(w, 2u64), w: f(w, 3u64) }, y: Vector4 { x: f(w, 4u64), y: f(w, 5u64), z: f(w, 6u64), w: f(w, 7u64) }, z: Vector4 { x: f(w, 8u64), y: f(w, 9u64), z: f(w, 10u64), w: f(w, 11u64) }, w: Vector4 { x: f(w, 12u64), y: f(w, 13u64), z: f(w, 14u64), w: f(w, 15u64) } }
     }
+}
+
+// -------- as Godot values --------
+
+priv fn math_variant<T: Pod>(ty: bloodot.VariantType, v: T, count: u64) -> bloodot.Variant {
+    let words: [u64; 8] = [0u64; 8]
+    for i in 0..count { words[i] = Pod.word(v, i) }
+    .Math { ty, words }
+}
+
+priv fn math_from<T: Pod>(want: bloodot.VariantType, v: bloodot.Variant) -> Option<T> {
+    match v {
+        .Math { ty, words } => if ty == want { .Some(Pod.from_words(words)) } else { .None },
+        _ => .None,
+    }
+}
+
+impl bloodot.GodotType for Vector3i {
+    fn variant_type() -> bloodot.VariantType { .Vector3i }
+    fn to_variant(v: Vector3i) -> bloodot.Variant { math_variant(.Vector3i, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Vector3i> { math_from(.Vector3i, v) }
+}
+
+impl bloodot.GodotType for Vector4 {
+    fn variant_type() -> bloodot.VariantType { .Vector4 }
+    fn to_variant(v: Vector4) -> bloodot.Variant { math_variant(.Vector4, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Vector4> { math_from(.Vector4, v) }
+}
+
+impl bloodot.GodotType for Vector4i {
+    fn variant_type() -> bloodot.VariantType { .Vector4i }
+    fn to_variant(v: Vector4i) -> bloodot.Variant { math_variant(.Vector4i, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Vector4i> { math_from(.Vector4i, v) }
+}
+
+impl bloodot.GodotType for Quaternion {
+    fn variant_type() -> bloodot.VariantType { .Quaternion }
+    fn to_variant(v: Quaternion) -> bloodot.Variant { math_variant(.Quaternion, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Quaternion> { math_from(.Quaternion, v) }
+}
+
+impl bloodot.GodotType for Plane {
+    fn variant_type() -> bloodot.VariantType { .Plane }
+    fn to_variant(v: Plane) -> bloodot.Variant { math_variant(.Plane, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Plane> { math_from(.Plane, v) }
+}
+
+impl bloodot.GodotType for Rect2 {
+    fn variant_type() -> bloodot.VariantType { .Rect2 }
+    fn to_variant(v: Rect2) -> bloodot.Variant { math_variant(.Rect2, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Rect2> { math_from(.Rect2, v) }
+}
+
+impl bloodot.GodotType for Rect2i {
+    fn variant_type() -> bloodot.VariantType { .Rect2i }
+    fn to_variant(v: Rect2i) -> bloodot.Variant { math_variant(.Rect2i, v, 2) }
+    fn from_variant(v: bloodot.Variant) -> Option<Rect2i> { math_from(.Rect2i, v) }
+}
+
+impl bloodot.GodotType for Aabb {
+    fn variant_type() -> bloodot.VariantType { .Aabb }
+    fn to_variant(v: Aabb) -> bloodot.Variant { math_variant(.Aabb, v, 3) }
+    fn from_variant(v: bloodot.Variant) -> Option<Aabb> { math_from(.Aabb, v) }
+}
+
+impl bloodot.GodotType for Transform2D {
+    fn variant_type() -> bloodot.VariantType { .Transform2D }
+    fn to_variant(v: Transform2D) -> bloodot.Variant { math_variant(.Transform2D, v, 3) }
+    fn from_variant(v: bloodot.Variant) -> Option<Transform2D> { math_from(.Transform2D, v) }
+}
+
+impl bloodot.GodotType for Basis {
+    fn variant_type() -> bloodot.VariantType { .Basis }
+    fn to_variant(v: Basis) -> bloodot.Variant { math_variant(.Basis, v, 5) }
+    fn from_variant(v: bloodot.Variant) -> Option<Basis> { math_from(.Basis, v) }
+}
+
+impl bloodot.GodotType for Transform3D {
+    fn variant_type() -> bloodot.VariantType { .Transform3D }
+    fn to_variant(v: Transform3D) -> bloodot.Variant { math_variant(.Transform3D, v, 6) }
+    fn from_variant(v: bloodot.Variant) -> Option<Transform3D> { math_from(.Transform3D, v) }
+}
+
+impl bloodot.GodotType for Projection {
+    fn variant_type() -> bloodot.VariantType { .Projection }
+    fn to_variant(v: Projection) -> bloodot.Variant { math_variant(.Projection, v, 8) }
+    fn from_variant(v: bloodot.Variant) -> Option<Projection> { math_from(.Projection, v) }
+}
+
+impl bloodot.GodotType for Rid {
+    fn variant_type() -> bloodot.VariantType { .Rid }
+    fn to_variant(v: Rid) -> bloodot.Variant { math_variant(.Rid, v, 1) }
+    fn from_variant(v: bloodot.Variant) -> Option<Rid> { math_from(.Rid, v) }
 }

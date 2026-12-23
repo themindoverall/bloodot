@@ -14,7 +14,7 @@ pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f6
             register()
         } else if slot >= bloodot.glue.SLOT_METHOD {
             let object = bloodot.Instance { raw: inst_raw }.object()
-            bloodot.CallCtx { raw: ctx_raw }.ret_str(call(slot, gd.handle(object)))
+            bloodot.CallCtx { raw: ctx_raw }.ret(bloodot.variant(call(slot, gd.handle(object))))
         }
     }
     bloodot.glue.DISPATCH_OK
@@ -34,7 +34,7 @@ priv fn call(slot: u32, node: gd.Node2D) -> str needs { gd.Godot } {
 
 priv fn register() needs { bloodot.Raw } {
     let methods = [
-        bloodot.MethodSpec { name: name.clone(), params: [], returns: .String, get: "", set: "" }
+        bloodot.MethodSpec { name: name.clone(), params: [], returns: bloodot.param<str>(""), get: "", set: "" }
         for name in ["run", "use_after_free", "timing", "after_a_trap"]
     ]
     bloodot.glue.register(

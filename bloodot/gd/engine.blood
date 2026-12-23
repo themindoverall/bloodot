@@ -25,6 +25,8 @@ pub struct Call {
     priv obj: Obj
     priv args: view [u64]
     priv texts: view [view str]
+    /// The arguments that are not plain words or text, as `bloodot.Blob` writes them.
+    priv blob: view [u8]
 }
 
 /// The result of the call with the same id.
@@ -32,6 +34,7 @@ pub struct Reply {
     priv id: u32
     priv words: [u64; 8]
     priv text: str
+    priv blob: std.bytes.Bytes
 }
 
 /// What is being called, such as `m Node2D get_position 3341600327 >1`. For recording layers.
@@ -42,19 +45,24 @@ pub layer LiveGodot: Godot needs { bloodot.Ptrcall } {
     fn call(c: Call) -> Reply {
         send_texts(c.id, c.spec, c.texts)
         let words: [u64; 8] = [0u64; 8]
-        let status = bloodot.Ptrcall.call(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, mut words)
+        let status = bloodot.Ptrcall.call(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, c.blob, mut words)
         // C has already reported why. The trap firewall contains this.
         if status == 0u8 { stop() }
         let text = if status == 2u8 { take_text(words[0]) } else { "" }
-        Reply { id: c.id, words, text }
+        let blob = if status == 3u8 { take_bytes(words[0]) } else { std.bytes.Bytes.new() }
+        Reply { id: c.id, words, text, blob }
     }
 }
 
 priv fn take_text(len: u64) -> str needs { bloodot.Ptrcall } {
+    std.text.from_utf8_lossy(take_bytes(len).view_of())
+}
+
+priv fn take_bytes(len: u64) -> std.bytes.Bytes needs { bloodot.Ptrcall } {
     let buf = std.bytes.Bytes.zeroed(len)
     let bytes = buf.slice_mut(0u64, len)
-    bloodot.Ptrcall.take_text(mut bytes)
-    std.text.from_utf8_lossy(buf.view_of())
+    bloodot.Ptrcall.take(mut bytes)
+    buf
 }
 
 /// Its own function because Blood 0.0.19 cannot lower a loop that indexes a view held in a
@@ -70,32 +78,186 @@ priv fn stop() { assert false }
 // -------- calls by result type --------
 
 priv fn run(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Reply needs { Godot } {
-    let r = Godot.call(Call { id, spec, obj, args, texts })
+    run_blob(id, spec, obj, args, texts, [])
+}
+
+priv fn run_blob(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str], blob: [u8]) -> Reply needs { Godot } {
+    let r = Godot.call(Call { id, spec, obj, args, texts, blob })
     // A game's own layer could answer with another call's reply, which would be read as the
     // wrong type.
     if r.id != id { stop() }
     r
 }
 
+priv fn u64_of(r: Reply) -> u64 { r.words[0] }
+
+priv fn i64_of(r: Reply) -> i64 { from_u64(r.words[0]) }
+
+priv fn f64_of(r: Reply) -> f64 { std.f64.from_bits(r.words[0]) }
+
+/// Godot writes a bool result as one byte.
+priv fn bool_of(r: Reply) -> bool { r.words[0] & 255u64 != 0u64 }
+
+priv fn str_of(r: Reply) -> str { r.text.clone() }
+
+priv fn pod_of<T: Pod>(r: Reply) -> T { Pod.from_words(r.words) }
+
+/// An object the engine owns, or `None` for null.
+priv fn obj_of<T: Class>(r: Reply) -> Option<T> {
+    if r.words[0] == 0u64 { return .None }
+    .Some(typed(Obj { id: r.words[0], ptr: r.words[1] }))
+}
+
+/// A `RefCounted` result, which arrives with a reference the caller must release.
+priv fn ref_of<T: Class>(r: Reply) -> Option<Ref<T>> {
+    match obj_of<T>(r) { .Some(h) => .Some(Ref { h }), .None => .None }
+}
+
+/// Results Godot marks `required`, which are never null.
+priv fn must_obj_of<T: Class>(r: Reply) -> T {
+    if r.words[0] == 0u64 { stop() }
+    typed(Obj { id: r.words[0], ptr: r.words[1] })
+}
+
+priv fn must_ref_of<T: Class>(r: Reply) -> Ref<T> { Ref { h: must_obj_of(r) } }
+
+/// The rest of the results come as bytes.
+priv fn reader(r: Reply) -> bloodot.Reader { bloodot.Reader.new(r.blob.clone()) }
+
+priv fn variant_of(r: Reply) -> bloodot.Variant {
+    let from = reader(r)
+    from.variant()
+}
+
+priv fn callable_of(r: Reply) -> bloodot.Callable {
+    let from = reader(r)
+    from.callable()
+}
+
+priv fn signal_of(r: Reply) -> bloodot.SignalRef {
+    let from = reader(r)
+    from.signal()
+}
+
+priv fn dict_of(r: Reply) -> bloodot.Dict {
+    let from = reader(r)
+    from.dict()
+}
+
+priv fn array_of(r: Reply) -> Vec<bloodot.Variant> {
+    let from = reader(r)
+    from.array()
+}
+
+priv fn bytes_of(r: Reply) -> std.bytes.Bytes {
+    let from = reader(r)
+    from.packed_bytes()
+}
+
+priv fn i32s_of(r: Reply) -> Vec<i32> {
+    let from = reader(r)
+    from.packed_i32()
+}
+
+priv fn i64s_of(r: Reply) -> Vec<i64> {
+    let from = reader(r)
+    from.packed_i64()
+}
+
+priv fn f32s_of(r: Reply) -> Vec<f32> {
+    let from = reader(r)
+    from.packed_f32()
+}
+
+priv fn f64s_of(r: Reply) -> Vec<f64> {
+    let from = reader(r)
+    from.packed_f64()
+}
+
+priv fn strs_of(r: Reply) -> Vec<str> {
+    let from = reader(r)
+    from.packed_strs()
+}
+
+priv fn vector2s_of(r: Reply) -> Vec<bloodot.Vector2> {
+    let from = reader(r)
+    from.packed_vector2()
+}
+
+priv fn vector3s_of(r: Reply) -> Vec<bloodot.Vector3> {
+    let from = reader(r)
+    from.packed_vector3()
+}
+
+priv fn colors_of(r: Reply) -> Vec<bloodot.Color> {
+    let from = reader(r)
+    from.packed_colors()
+}
+
+/// A typed Array of values.
+priv fn list_of<T: bloodot.GodotType>(r: Reply) -> Vec<T> {
+    let out: Vec<T> = []
+    for v in array_of(r) {
+        match move v.to<T>() { .Some(x) => out.push(move x), .None => stop() }
+    }
+    out
+}
+
+/// A typed Array of objects, whose class Godot guarantees. Nulls are left out.
+priv fn objs_of<T: Class>(r: Reply) -> Vec<T> {
+    let out: Vec<T> = []
+    for v in array_of(r) {
+        if v is .Object { value } { out.push(typed(Obj { id: value.id, ptr: value.ptr })) }
+    }
+    out
+}
+
+/// The same for `RefCounted` objects: one reference is taken for each.
+priv fn refs_of<T: Class>(r: Reply) -> Vec<Ref<T>> needs { Godot } {
+    let out: Vec<Ref<T>> = []
+    for v in array_of(r) {
+        if v is .Object { value } { out.push(keep(Obj { id: value.id, ptr: value.ptr })) }
+    }
+    out
+}
+
+priv fn keep<T: Class>(obj: Obj) -> Ref<T> needs { Godot } {
+    call_void(1u32, "+", obj, [], [])
+    Ref { h: typed(obj) }
+}
+
+// The short forms, for the calls that need no bytes. Most methods are one of these.
+
 priv fn call_void(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) needs { Godot } {
     let _ = run(id, spec, obj, args, texts)
 }
 
 priv fn call_u64(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> u64 needs { Godot } {
-    run(id, spec, obj, args, texts).words[0]
+    u64_of(run(id, spec, obj, args, texts))
 }
 
 priv fn call_i64(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> i64 needs { Godot } {
-    from_u64(run(id, spec, obj, args, texts).words[0])
+    i64_of(run(id, spec, obj, args, texts))
 }
 
 priv fn call_f64(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> f64 needs { Godot } {
-    std.f64.from_bits(run(id, spec, obj, args, texts).words[0])
+    f64_of(run(id, spec, obj, args, texts))
 }
 
-/// Godot writes a bool result as one byte.
 priv fn call_bool(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> bool needs { Godot } {
-    run(id, spec, obj, args, texts).words[0] & 255u64 != 0u64
+    bool_of(run(id, spec, obj, args, texts))
+}
+
+priv fn call_pod<T: Pod>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> T needs { Godot } {
+    pod_of(run(id, spec, obj, args, texts))
+}
+
+priv fn call_obj<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Option<T> needs { Godot } {
+    obj_of(run(id, spec, obj, args, texts))
+}
+
+priv fn call_ref<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Option<Ref<T>> needs { Godot } {
+    ref_of(run(id, spec, obj, args, texts))
 }
 
 priv fn call_str(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> str needs { Godot } {
@@ -103,35 +265,12 @@ priv fn call_str(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view st
     std.mem.take(mut r.text)
 }
 
-priv fn call_pod<T: Pod>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> T needs { Godot } {
-    let r = run(id, spec, obj, args, texts)
-    Pod.from_words(r.words)
-}
-
-/// An object the engine owns, or `None` for null.
-priv fn call_obj<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Option<T> needs { Godot } {
-    let r = run(id, spec, obj, args, texts)
-    if r.words[0] == 0u64 { return .None }
-    .Some(typed(Obj { id: r.words[0], ptr: r.words[1] }))
-}
-
-/// A `RefCounted` result, which arrives with a reference the caller must release.
-priv fn call_ref<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Option<Ref<T>> needs { Godot } {
-    match call_obj<T>(id, spec, obj, args, texts) {
-        .Some(h) => .Some(Ref { h }),
-        .None => .None,
-    }
-}
-
-/// Results Godot marks `required`, which are never null.
 priv fn must_obj<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> T needs { Godot } {
-    let r = run(id, spec, obj, args, texts)
-    if r.words[0] == 0u64 { stop() }
-    typed(Obj { id: r.words[0], ptr: r.words[1] })
+    must_obj_of(run(id, spec, obj, args, texts))
 }
 
 priv fn must_ref<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> Ref<T> needs { Godot } {
-    Ref { h: must_obj(id, spec, obj, args, texts) }
+    must_ref_of(run(id, spec, obj, args, texts))
 }
 
 // -------- arguments --------
@@ -192,6 +331,31 @@ pub fn class_name<T: Class>() -> str {
     key.create[2u64..key.create.len()].clone()
 }
 
+/// A handle to the object a value holds; `None` for null and for one that was freed. [[cast]] it
+/// to its class to use it.
+pub fn object(v: bloodot.Variant) -> Option<Object> needs { Godot } {
+    let .Object { value } = v else { return .None }
+    let key: ClassKey<Object> = Class.key()
+    let id = value.id()
+    if !Object.is_live(id) { return .None }
+    call_obj(key.id + 1u32, key.cast, Obj { id, ptr: 0u64 }, [], [])
+}
+
+/// Whether an object with this instance id still exists.
+priv fn Object.is_live(id: u64) -> bool needs { Godot } {
+    call_bool(4u32, "l", Obj { id, ptr: 0u64 }, [], [])
+}
+
+/// For the handles' `bloodot.GodotType`. The class was checked by C, for exactly this one.
+priv fn checked_object(v: bloodot.Variant, class: str) -> Option<Obj> {
+    match v {
+        .Object { value } => if value.class == class { .Some(Obj { id: value.id, ptr: value.ptr }) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn object_variant(o: Obj) -> bloodot.Variant { .Object { value: bloodot.ObjectRef.new(o.id) } }
+
 /// The object as a `T`, if it is one.
 pub fn cast<T: Class, F: Class>(from: F) -> Option<T> needs { Godot } {
     let key: ClassKey<T> = Class.key()
@@ -230,6 +394,26 @@ pub fn Ref.release<T: Class>(move r: Ref<T>) needs { Godot } {
     call_void(2u32, "-", Class.obj(h), [], [])
 }
 
+/// A reference of your own to an object you have a handle to, such as an argument of a callback.
+pub fn hold<T: Class + IsRefCounted>(handle: T) -> Ref<T> needs { Godot } { keep(Class.obj(handle)) }
+
+/// [[cast]] for an object you own. If it is no `T`, the reference is released.
+pub fn cast_ref<T: Class, F: Class + std.Copy>(move from: Ref<F>) -> Option<Ref<T>> needs { Godot } {
+    match cast<T, F>(from.get()) {
+        .Some(h) => {
+            let Ref { .. } = move from
+            .Some(Ref { h })
+        },
+        .None => {
+            from.release()
+            .None
+        },
+    }
+}
+
+/// `RefCounted` and every class under it.
+pub trait IsRefCounted {}
+
 /// A new object with no owner yet. Give a node a parent with [[Fresh.add_to]], or free it.
 pub linear struct Fresh<T> { priv h: T }
 
@@ -243,7 +427,7 @@ pub fn Fresh.free<T: Class>(move f: Fresh<T>) needs { Godot } {
 /// Adds the node under `parent`, which owns it from now on.
 pub fn Fresh.add_to<T: IsNode>(move f: Fresh<T>, parent: Node) -> T needs { Godot } {
     let Fresh { h } = move f
-    parent.add_child(IsNode.node(h), false, .Disabled)
+    parent.add_child(IsNode.node(h))
     h
 }
 
@@ -261,4 +445,44 @@ priv fn create_ref<T: Class>() -> Ref<T> needs { Godot } { Ref { h: construct() 
 priv fn construct<T: Class>() -> T needs { Godot } {
     let key: ClassKey<T> = Class.key()
     must_obj(key.id, key.create, no_obj(), [], [])
+}
+
+// -------- signals --------
+
+/// A signal of one object. `A` is the tuple of its argument types: `(Node2D,)` for one argument,
+/// `()` for none. Every engine signal has a function that names it, such as `Timer.signal_timeout`.
+@derive(Eq)
+pub struct Signal<A> { priv o: Obj, priv name: str }
+
+priv fn signal_at<A>(o: Obj, name: str) -> Signal<A> { Signal { o, name: name.clone() } }
+
+/// A signal that has no function of its own, because GDScript or a Blood class declares it. The
+/// arguments you name are checked when it is sent.
+pub fn signal<A, T: Class>(from: T, name: str) -> Signal<A> { signal_at(Class.obj(from), name) }
+
+/// Calls a method of `target` each time the signal is sent:
+///
+///     button.signal_pressed().connect(me.node(), Door.on_pressed_slot())
+///
+/// Godot reports a failure, for example when the two are already connected.
+pub fn Signal.connect<A, T: Class>(
+    s: Signal<A>, target: T, slot: bloodot.Slot<A>, flags: Object.ConnectFlags = Object.ConnectFlags { bits: 0 },
+) needs { Godot } {
+    let _ = Object { o: s.o }.connect(s.name, callable(target, slot.method()), flags.bits)
+}
+
+pub fn Signal.disconnect<A, T: Class>(s: Signal<A>, target: T, slot: bloodot.Slot<A>) needs { Godot } {
+    Object { o: s.o }.disconnect(s.name, callable(target, slot.method()))
+}
+
+pub fn Signal.is_connected<A, T: Class>(s: Signal<A>, target: T, slot: bloodot.Slot<A>) -> bool needs { Godot } {
+    Object { o: s.o }.is_connected(s.name, callable(target, slot.method()))
+}
+
+/// The signal as a value, for methods that take one.
+pub fn Signal.value<A>(s: Signal<A>) -> bloodot.SignalRef { bloodot.SignalRef { object: s.o.id, name: s.name.clone() } }
+
+/// A method of `target` as a value, for methods that take a Callable. The name is not checked.
+pub fn callable<T: Class>(target: T, method: str) -> bloodot.Callable {
+    bloodot.Callable { object: Class.obj(target).id, method: method.clone() }
 }

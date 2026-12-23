@@ -310,7 +310,7 @@ priv fn class_fns(mut out: std.bytes.Bytes, id: u64, c: ClassInfo, bridge: bool)
     out.push_str("    if slot < bloodot.glue.SLOT_METHOD {\n")
     out.push_str("        bloodot.glue.finish_hook(hook_${id}(slot, handle${me}, delta), \"${c.path}\")\n")
     out.push_str("    } else {\n")
-    out.push_str("        bloodot.glue.finish_call(ctx, call_${id}(slot, handle${me}, bloodot.glue.args(ctx)), \"${c.path}\")\n")
+    out.push_str("        bloodot.glue.finish_call(ctx, call_${id}(slot, handle${me}, ctx.args()), \"${c.path}\")\n")
     out.push_str("    }\n}\n\n")
 
     out.push_str("priv fn hook_${id}(slot: u32, handle: u64${me_param}, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {\n")

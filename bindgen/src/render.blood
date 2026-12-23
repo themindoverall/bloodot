@@ -15,6 +15,9 @@ pub enum Ty {
     Text { letter: str }
     Enum { name: str }
     Object { name: str, refcounted: bool, required: bool }
+    /// Travels as bytes. `letter` is its spec letter, `put` the `bloodot.Blob` function that writes
+    /// it and `get` the `gd/engine.blood` function that reads it.
+    Value { letter: str, param: str, result: str, put: str, get: str }
     /// Not representable yet; the kind is the coverage report's key.
     Missing { kind: str }
 }
@@ -33,13 +36,14 @@ pub struct Coverage {
     /// Overridable callbacks (`_ready`), which are implemented rather than called.
     pub virtual_methods: u64 = 0u64
     pub static_methods: u64 = 0u64
-    /// Generated, but every argument must be spelled out.
-    pub methods_with_defaults: u64 = 0u64
+    /// Default values that became Blood ones, and those that must be spelled out.
+    pub defaults: u64 = 0u64
+    pub defaults_dropped: u64 = 0u64
+    pub signals: u64 = 0u64
     pub enums: u64 = 0u64
     pub constants: u64 = 0u64
     pub singletons: u64 = 0u64
     /// Not generated.
-    pub signals: u64 = 0u64
     pub utility_functions: u64 = 0u64
     pub missing_total: u64 = 0u64
     /// Every missing method is counted once under each type that stops it.
@@ -60,7 +64,7 @@ priv struct Gen {
     coverage: Coverage
 }
 
-/// Operation ids 1..3 are `Ref` and `Fresh`; classes take two each from here.
+/// Operation ids 1..4 belong to `gd/engine.blood`; classes take two each from here.
 pub const FIRST_CLASS_ID: u64 = 16u64
 
 /// The package's generated files, and what was and was not covered.
@@ -167,6 +171,12 @@ priv fn class_file(
     out.push_str("    fn key() -> ClassKey<${name}> { ClassKey { id: ${id}u32, create: \"c ${name}\", cast: \"t ${name}\" } }\n")
     out.push_str("    fn from_checked(c: Checked) -> ${name} { ${name} { o: open(c, ${id}u32) } }\n")
     out.push_str("    fn obj(this: ${name}) -> Obj { this.o }\n}\n")
+    out.push_str("impl bloodot.GodotType for ${name} {\n")
+    out.push_str("    fn variant_type() -> bloodot.VariantType { .Object }\n")
+    out.push_str("    fn to_variant(v: ${name}) -> bloodot.Variant { object_variant(v.o) }\n")
+    out.push_str("    fn from_variant(v: bloodot.Variant) -> Option<${name}> { match checked_object(v, \"${name}\") { .Some(o) => .Some(${name} { o }), .None => .None } }\n")
+    out.push_str("    fn object_class() -> str { \"${name}\" }\n}\n")
+    if c.is_refcounted { out.push_str("impl IsRefCounted for ${name} {}\n") }
     g.coverage.classes = g.coverage.classes + 1u64
 
     let up = c.inherits.clone()
@@ -183,7 +193,6 @@ priv fn class_file(
     let singleton_id = g.next_id
     let first_method = singleton_id + 1u64
     g.next_id = first_method + c.methods.len()
-    g.coverage.signals = g.coverage.signals + c.signals.len()
 
     if c.constants.len() > 0u64 { out.push_str("\n") }
     for k in c.constants {
@@ -204,6 +213,7 @@ priv fn class_file(
             out.push_str("pub fn ${name}.new() -> Fresh<${name}> needs { Godot } { create_fresh() }\n")
         }
     }
+    for s in c.signals { signal(mut out, api, mut g, c, s, docs) }
     for i in 0u64..c.methods.len() { method(mut out, api, mut g, c, c.methods[i], first_method + i, docs) }
     finish("src/classes/${bloodot_bindgen.names.snake(name)}.blood", out)
 }
@@ -214,7 +224,7 @@ priv fn type_of(api: bloodot_bindgen.api.Api, g: Gen, ty: str, meta: str) -> Ty 
     if ty.contains("*") { return .Missing { kind: "raw pointer" } }
     if ty.starts_with("enum::") { return .Enum { name: ty[6u64..ty.len()].clone() } }
     if ty.starts_with("bitfield::") { return .Enum { name: ty[10u64..ty.len()].clone() } }
-    if ty.starts_with("typedarray::") { return .Missing { kind: "typed Array" } }
+    if ty.starts_with("typedarray::") { return typed_array(type_of(api, g, ty[12u64..ty.len()].clone(), "")) }
     if g.index.get_cloned(ty) is .Some(i) {
         return .Object { name: ty.clone(), refcounted: api.classes[i].is_refcounted, required: meta == "required" }
     }
@@ -231,7 +241,47 @@ priv fn type_of(api: bloodot_bindgen.api.Api, g: Gen, ty: str, meta: str) -> Ty 
     if ty == "AABB" { return .Pod { name: "Aabb", words: 3u64 } }
     let words = match_words(ty)
     if words > 0u64 { return .Pod { name: ty.clone(), words } }
+    for v in values() { if v.0 == ty { return value(v.1, v.2, v.3, v.4) } }
     .Missing { kind: ty.clone() }
+}
+
+/// Godot type, spec letter, Blood type, `bloodot.Blob` function, `gd/engine.blood` function.
+priv fn values() -> [(str, str, str, str, str); 14] {
+    [
+        ("Variant", "V", "bloodot.Variant", "variant", "variant_of"),
+        ("Callable", "C", "bloodot.Callable", "callable", "callable_of"),
+        ("Signal", "S", "bloodot.SignalRef", "signal", "signal_of"),
+        ("Dictionary", "D", "bloodot.Dict", "dict", "dict_of"),
+        ("Array", "A", "Vec<bloodot.Variant>", "array", "array_of"),
+        ("PackedByteArray", "b", "std.bytes.Bytes", "packed_bytes", "bytes_of"),
+        ("PackedInt32Array", "i", "Vec<i32>", "packed_i32", "i32s_of"),
+        ("PackedInt64Array", "l", "Vec<i64>", "packed_i64", "i64s_of"),
+        ("PackedFloat32Array", "f", "Vec<f32>", "packed_f32", "f32s_of"),
+        ("PackedFloat64Array", "d", "Vec<f64>", "packed_f64", "f64s_of"),
+        ("PackedStringArray", "t", "Vec<str>", "packed_strs", "strs_of"),
+        ("PackedVector2Array", "x", "Vec<bloodot.Vector2>", "packed_vector2", "vector2s_of"),
+        ("PackedVector3Array", "y", "Vec<bloodot.Vector3>", "packed_vector3", "vector3s_of"),
+        ("PackedColorArray", "k", "Vec<bloodot.Color>", "packed_colors", "colors_of"),
+    ]
+}
+
+priv fn value(letter: str, name: str, put: str, get: str) -> Ty {
+    .Value { letter: letter.clone(), param: name.clone(), result: name.clone(), put: put.clone(), get: get.clone() }
+}
+
+priv fn typed_array(item: Ty) -> Ty {
+    match item {
+        .Missing { kind } => .Missing { kind: "Array of ${kind}" },
+        .Object { name, refcounted, .. } => .Value {
+            letter: "A", param: "Vec<${name}>", put: "array_of",
+            result: if refcounted { "Vec<Ref<${name}>>" } else { "Vec<${name}>" },
+            get: if refcounted { "refs_of" } else { "objs_of" },
+        },
+        _ => {
+            let one = param_type(item)
+            value("A", "Vec<${one}>", "array_of", "list_of")
+        },
+    }
 }
 
 /// The size of the math types `runtime/math.blood` defines under Godot's own names.
@@ -253,6 +303,7 @@ priv fn letter(ty: Ty) -> str {
         .Pod { words, .. } => "${words}",
         .Text { letter } => letter.clone(),
         .Object { .. } => "O",
+        .Value { letter, .. } => letter.clone(),
         .Missing { .. } => "?",
     }
 }
@@ -267,6 +318,7 @@ priv fn param_type(ty: Ty) -> str {
         .Pod { name, .. } | .Enum { name } => name.clone(),
         .Text { .. } => "str",
         .Object { name, required, .. } => if required { name.clone() } else { "Option<${name}>" },
+        .Value { param, .. } => param.clone(),
     }
 }
 
@@ -288,7 +340,7 @@ priv fn push_words(mut words: Vec<str>, ty: Ty, p: str) {
                 words.push("w_ptr(${p})")
             }
         },
-        .Void | .Text { .. } | .Missing { .. } => (),
+        .Void | .Text { .. } | .Value { .. } | .Missing { .. } => (),
     }
 }
 
@@ -308,6 +360,7 @@ priv fn result(ty: Ty) -> (str, str) {
             let kind = if refcounted { "ref" } else { "obj" }
             if required { (" -> ${inner}", "must_${kind}") } else { (" -> Option<${inner}>", "call_${kind}") }
         },
+        .Value { result, get, .. } => (" -> ${result}", get.clone()),
     }
 }
 
@@ -326,24 +379,23 @@ priv fn method(
     }
 
     let missing: Vec<str> = []
-    if m.is_vararg { missing.push("variable arguments") }
     let returns = type_of(api, g, m.return_value.ty, m.return_value.meta)
     note_missing(mut missing, returns)
-    let params: Vec<str> = []
+    let params: Vec<Param> = []
     let words: Vec<str> = []
     let texts: Vec<str> = []
+    let blobs: Vec<str> = []
     let sig = ""
-    let defaults = false
-    if !m.is_static { params.push("this: ${c.name}") }
     for a in m.arguments {
         let ty = type_of(api, g, a.ty, a.meta)
         note_missing(mut missing, ty)
         let p = bloodot_bindgen.names.ident(a.name)
-        params.push("${p}: ${param_type(ty)}")
         push_words(mut words, ty, p)
-        if ty is .Text { .. } { texts.push(p) }
+        if ty is .Text { .. } { texts.push(p.clone()) }
+        if ty is .Value { put, .. } { blobs.push("blob_.${put}(${p})") }
         sig = "${sig}${letter(ty)}"
-        if a.default_value != "" { defaults = true }
+        params.push(Param { name: p, ty: param_type(ty), default: default_of(ty, a.default_value) })
+        if a.default_value != "" && params[params.len() - 1].default == "" { drop_defaults(mut params) }
     }
     if missing.len() > 0u64 {
         out.push_str("// Not generated: ${m.name} (${std.text.join(missing, ", ")})\n")
@@ -353,15 +405,143 @@ priv fn method(
 
     g.coverage.generated = g.coverage.generated + 1u64
     if m.is_static { g.coverage.static_methods = g.coverage.static_methods + 1u64 }
-    if defaults { g.coverage.methods_with_defaults = g.coverage.methods_with_defaults + 1u64 }
-    let (arrow, helper) = result(returns)
-    let op = if m.is_static { "M" } else { "m" }
+    for i in 0u64..params.len() {
+        if params[i].default != "" { g.coverage.defaults = g.coverage.defaults + 1u64 }
+        if params[i].default == "" && m.arguments[i].default_value != "" { g.coverage.defaults_dropped = g.coverage.defaults_dropped + 1u64 }
+    }
+    let list: Vec<str> = [p.text() for p in params]
     let obj = if m.is_static { "no_obj()" } else { "this.o" }
-    let spec = "${op} ${c.name} ${m.name} ${m.hash} ${sig}>${letter(returns)}"
-    let call = "${helper}(${id}u32, \"${spec}\", ${obj}, [${std.text.join(words, ", ")}], [${std.text.join(texts, ", ")}])"
-    if returns is .Enum { name } { call = "${name}.from_raw(${call})" }
     push_doc(mut out, "", m.description, docs)
-    out.push_str("pub fn ${c.name}.${bloodot_bindgen.names.method_name(m.name)}(${std.text.join(params, ", ")})${arrow} needs { Godot } { ${call} }\n")
+    let (arrow, helper) = result(returns)
+    let head = "pub fn ${c.name}.${bloodot_bindgen.names.method_name(m.name)}"
+    if m.is_vararg {
+        list.push("args: Vec<bloodot.Variant> = []")
+        let first = ["bloodot.variant(${p.name})" for p in params]
+        let blob = "bloodot.Blob.list([${std.text.join(first, ", ")}], args).bytes"
+        let run = "run_blob(${id}u32, \"x ${c.name} ${m.name} ${m.hash} >${if returns is .Void { "v" } else { "V" }}\", ${obj}, [], [], ${blob})"
+        // Any result but a Variant is an `Error`, which arrives as an int in a Variant.
+        let body = match returns {
+            .Void => "let _ = ${run}",
+            .Enum { name } => "${name}.from_raw(variant_of(${run}).to<i64>() ?? 0)",
+            _ => "variant_of(${run})",
+        }
+        out.push_str("${head}(this: ${c.name}, ${std.text.join(list, ", ")})${arrow} needs { Godot } { ${body} }\n")
+        return
+    }
+    let op = if m.is_static { "M" } else { "m" }
+    let spec = "${op} ${c.name} ${m.name} ${m.hash} ${sig}>${letter(returns)}"
+    let sent = "${id}u32, \"${spec}\", ${obj}, [${std.text.join(words, ", ")}], [${std.text.join(texts, ", ")}]"
+    let all = if m.is_static { std.text.join(list, ", ") } else if list.len() == 0u64 { "this: ${c.name}" } else { "this: ${c.name}, ${std.text.join(list, ", ")}" }
+    out.push_str("${head}(${all})${arrow} needs { Godot } {")
+    if blobs.len() == 0u64 && !(returns is .Value { .. }) {
+        let call = "${helper}(${sent})"
+        if returns is .Enum { name } { call = "${name}.from_raw(${call})" }
+        out.push_str(" ${call} }\n")
+        return
+    }
+    let blob = "[]"
+    if blobs.len() > 0u64 {
+        blob = "blob_.bytes"
+        out.push_str("\n    let blob_ = bloodot.Blob.new()\n")
+        for b in blobs { out.push_str("    ${b}\n") }
+        out.push_str("   ")
+    }
+    let run = "run_blob(${sent}, ${blob})"
+    let body = match returns {
+        .Void => "let _ = ${run}",
+        .Value { get, .. } => "${get}(${run})",
+        .Enum { name } => "${name}.from_raw(i64_of(${run}))",
+        // `call_x` is `x_of` around `run`.
+        _ => if helper.starts_with("call_") { "${helper[5u64..helper.len()]}_of(${run})" } else { "${helper}_of(${run})" },
+    }
+    out.push_str(if blobs.len() > 0u64 { " ${body}\n}\n" } else { " ${body} }\n" })
+}
+
+/// `default` is empty when the caller must give the argument.
+priv struct Param { name: str, ty: str, default: str }
+
+priv fn Param.text(p: Param) -> str {
+    if p.default == "" { "${p.name}: ${p.ty}" } else { "${p.name}: ${p.ty} = ${p.default}" }
+}
+
+/// Only the last parameters may have defaults, so one that cannot takes it from those before it.
+priv fn drop_defaults(mut params: Vec<Param>) {
+    for p in mut params { p.default = "" }
+}
+
+/// Godot's text for a default value as a Blood expression; empty if there is none or Blood cannot
+/// write it.
+priv fn default_of(ty: Ty, text: str) -> str {
+    if text == "" { return "" }
+    match ty {
+        .Bool | .Int | .Uint => text.clone(),
+        .Float => decimal(text),
+        .Enum { name } => "${name}.from_raw(${text})",
+        .Text { .. } => {
+            let from = text.find("\"") ?? text.len()
+            let end = text.len()
+            while end > from && text.byte(end - 1u64) != 34u8 { end = end - 1u64 }
+            text[from..end].clone()
+        },
+        .Object { required, .. } => if text == "null" && !required { ".None" } else { "" },
+        .Pod { name, .. } => math_default(name, text),
+        .Value { param, .. } => {
+            if text == "null" { return ".Nil" }
+            if text == "0" { return ".Int { value: 0 }" }
+            if text == "Callable()" { return "bloodot.Callable.none()" }
+            if text == "{}" { return "bloodot.Dict.new()" }
+            if param == "std.bytes.Bytes" { return "std.bytes.Bytes.new()" }
+            if text == "[]" || text.ends_with("([])") || text.ends_with("Array()") { return "[]" }
+            ""
+        },
+        .Void | .Missing { .. } => "",
+    }
+}
+
+priv fn decimal(text: str) -> str { if text.contains(".") { text.clone() } else { "${text}.0" } }
+
+/// `Color(1, 1, 1, 1)` as `bloodot.Color { r: 1.0, .. }`.
+priv fn math_default(name: str, text: str) -> str {
+    if text == "RID()" { return "Rid.none()" }
+    let open = text.find("(") ?? 0u64
+    let inner = text[open + 1u64..text.len() - 1u64].clone()
+    let n: Vec<str> = []
+    for part in inner.split(",") { n.push(part.trim().clone()) }
+    let whole = name.ends_with("i")
+    if !whole { n = [decimal(x) for x in n] }
+    let pair = if whole { "bloodot.Vector2i" } else { "bloodot.Vector2" }
+    let v2: Vec<str> = []
+    for i in 0u64..n.len() / 2u64 { v2.push("${pair} { x: ${n[2u64 * i]}, y: ${n[2u64 * i + 1u64]} }") }
+    let v3: Vec<str> = []
+    for i in 0u64..n.len() / 3u64 {
+        v3.push("bloodot.Vector3 { x: ${n[3u64 * i]}, y: ${n[3u64 * i + 1u64]}, z: ${n[3u64 * i + 2u64]} }")
+    }
+    if name == "bloodot.Vector2" || name == "bloodot.Vector2i" { return v2[0].clone() }
+    if name == "bloodot.Vector3" { return v3[0].clone() }
+    if name == "bloodot.Color" { return "bloodot.Color { r: ${n[0]}, g: ${n[1]}, b: ${n[2]}, a: ${n[3]} }" }
+    if name == "Rect2" || name == "Rect2i" { return "${name} { position: ${v2[0]}, size: ${v2[1]} }" }
+    if name == "Transform2D" { return "Transform2D { x: ${v2[0]}, y: ${v2[1]}, origin: ${v2[2]} }" }
+    // The text has the basis by rows, as Godot stores it.
+    if name == "Transform3D" { return "Transform3D { basis: Basis { row0: ${v3[0]}, row1: ${v3[1]}, row2: ${v3[2]} }, origin: ${v3[3]} }" }
+    ""
+}
+
+// -------- signals --------
+
+/// `pub fn Timer.signal_timeout(this: Timer) -> Signal<()>`. The arguments are the types a Blood
+/// method that receives it declares, so an enum is an `i64` and an object is a handle.
+priv fn signal(
+    mut out: std.bytes.Bytes, api: bloodot_bindgen.api.Api, mut g: Gen,
+    c: bloodot_bindgen.api.Class, s: bloodot_bindgen.api.Signal, docs: bool,
+) {
+    let types: Vec<str> = []
+    for a in s.arguments {
+        types.push(match type_of(api, g, a.ty, "required") { .Enum { .. } | .Uint => "i64", ty => param_type(ty) })
+    }
+    let tuple = if types.len() == 1u64 { "(${types[0]},)" } else { "(${std.text.join(types, ", ")})" }
+    g.coverage.signals = g.coverage.signals + 1u64
+    push_doc(mut out, "", s.description, docs)
+    out.push_str("pub fn ${c.name}.signal_${s.name}(this: ${c.name}) -> Signal<${tuple}> { signal_at(this.o, \"${s.name}\") }\n")
 }
 
 priv fn note_missing(mut missing: Vec<str>, ty: Ty) {

@@ -94,7 +94,8 @@ priv fn summary(made: Generated) -> str {
     text.push("classes: ${c.classes}\n")
     text.push("methods: ${c.generated} of ${c.methods} generated, ${c.missing_total} missing, ${c.managed_by_ref} replaced by gd.Ref\n")
     text.push("enums: ${c.enums}, constants: ${c.constants}, singletons: ${c.singletons}\n")
-    text.push("not generated: ${c.virtual_methods} virtual methods, ${c.signals} signals, ${c.utility_functions} utility functions\n")
+    text.push("signals: ${c.signals}, default values: ${c.defaults} (${c.defaults_dropped} Blood cannot write)\n")
+    text.push("not generated: ${c.virtual_methods} virtual methods, ${c.utility_functions} utility functions\n")
     text.push("missing by type (methods it affects / methods it alone blocks):\n")
     for k in c.missing_by_type { text.push("  ${k.kind}: ${k.methods} / ${k.only_reason}\n") }
     text

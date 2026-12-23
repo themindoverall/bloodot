@@ -59,9 +59,9 @@ pub fn shared_prefix(names: [str]) -> u64 {
 /// Words Blood's parser reserves (`compiler/syntax/parse/token/kinds.blood`).
 pub const KEYWORDS: str = "namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur continue while return break region self true false assert fail try provide scope fork all race quote race_ok with_timeout dyn buf simd is as in where from needs fails catch extern service layer bundle default trait impl type linear defer copy errdefer shareable pub prop"
 
-/// Blood keeps `copy` for itself even when escaped.
+/// Blood keeps `copy` for itself even when escaped, and `new` constructs the class's own object.
 pub fn method_name(name: str) -> str {
-    if name == "copy" { "copy_" } else { ident(name) }
+    if name == "copy" || name == "new" { "${name}_" } else { ident(name) }
 }
 
 /// A parameter name, escaped if Blood reserves it.

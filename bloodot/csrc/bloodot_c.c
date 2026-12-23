@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "bloodot_c.h"
+#include "bloodot_value.h"
 #include "gdextension_interface.h"
 
 /* Opaque Godot builtin storage (64-bit single-precision Godot 4.x ABI) */
@@ -31,12 +32,17 @@ extern __attribute__((weak)) const char *blood_last_trap_msg(void);
 
 enum {
     BLOODOT_MAX_ARGS = 8,
+    BLOODOT_MAX_METHODS = 16384,
     BLOODOT_DISPATCH_OK = 1,
     BLOODOT_FLAG_POISONED = 1u,
-    BLOODOT_NOTIFICATION_POSTINITIALIZE = 0
+    BLOODOT_NOTIFICATION_POSTINITIALIZE = 0,
+    BLOODOT_TYPE_ANY = -1, /* a parameter or result that is a Variant */
+    BLOODOT_USAGE_DEFAULT = 6,
+    BLOODOT_USAGE_NIL_IS_VARIANT = 1 << 17
 };
 
 #define BLOODOT_SYSTEM_CLASS UINT32_MAX
+#define BLOODOT_SLOT_SIGNAL UINT32_MAX
 
 /* Slot numbers. Mirrored by the SLOT_* constants in src/glue.blood. */
 enum {
@@ -77,6 +83,8 @@ typedef struct {
     GDExtensionInterfaceVariantNewCopy variant_new_copy;
     GDExtensionInterfaceVariantDestroy variant_destroy;
     GDExtensionInterfaceVariantGetType variant_get_type;
+    GDExtensionInterfaceVariantGetObjectInstanceId variant_get_object_id;
+    GDExtensionInterfaceArrayOperatorIndexConst array_at;
     GDExtensionInterfaceGetVariantFromTypeConstructor get_variant_from_type;
     GDExtensionInterfaceGetVariantToTypeConstructor get_variant_to_type;
     GDExtensionInterfaceVariantGetPtrConstructor variant_get_ptr_constructor;
@@ -116,6 +124,7 @@ typedef struct {
     /* Cached engine method binds */
     GDExtensionMethodBindPtr mb_object_notification;
     GDExtensionMethodBindPtr mb_object_emit_signal;
+    GDExtensionMethodBindPtr mb_object_is_class;
 
     bool editor_hint;
     bool initialized;
@@ -128,12 +137,19 @@ typedef struct {
     bool registered;
 } BloodotClassDesc;
 
+/* A parameter or a result. For an object `class_name` is its class; for an Array, its elements'. */
+typedef struct {
+    int32_t type;
+    bool optional;
+    char class_name[64];
+} BloodotParam;
+
 typedef struct {
     uint32_t class_id;
     uint32_t slot;
-    int32_t return_type;
     uint32_t arg_count;
-    int32_t arg_types[BLOODOT_MAX_ARGS];
+    BloodotParam returns;
+    BloodotParam args[BLOODOT_MAX_ARGS];
     char name[64];
 } BloodotMethodDesc;
 
@@ -143,6 +159,7 @@ typedef struct BloodotInstance {
     uint64_t state_box;
     uint32_t class_id;
     uint32_t flags;
+    struct BloodotFrame *running; /* this node's own call in progress */
     struct BloodotFrame *borrower; /* the call of another node that has this state checked out */
     struct BloodotInstance *prev; /* every live instance is on the g_instances list */
     struct BloodotInstance *next;
@@ -154,30 +171,36 @@ typedef struct {
     GDExtensionVariantPtr ret;
     bool has_ret;
     GDExtensionObjectPtr event; /* only for the two input slots */
+    const BloodotMethodDesc *method; /* only for method and property slots */
 } BloodotCallContext;
 
-typedef struct BloodotEmitContext {
-    struct BloodotEmitContext *next;
+/* A signal to send, or a call to a node that was busy: `slot` says which. */
+typedef struct BloodotPending {
+    struct BloodotPending *next;
     GDObjectInstanceID object_id;
-    GdVariant args[BLOODOT_MAX_ARGS + 1]; /* slot 0 = signal StringName */
+    uint32_t slot;
+    const BloodotMethodDesc *method; /* of a method or property slot */
+    GdVariant args[BLOODOT_MAX_ARGS + 1]; /* a signal's first is its name */
     uint32_t count;
-    bool finished;
-} BloodotEmitContext;
+} BloodotPending;
 
-/* One Blood call in progress. Signals emitted during it wait here until the state is committed. */
+/* One Blood call in progress. What must wait until its state is committed queues here. */
 typedef struct BloodotFrame {
     struct BloodotFrame *prev;
-    BloodotEmitContext *head;
-    BloodotEmitContext *tail;
+    BloodotInstance *inst; /* cleared if the node is freed during the call */
+    BloodotPending *head;
+    BloodotPending *tail;
+    GdVariant *kept; /* see bloodot_keep */
+    uint32_t kept_count, kept_cap;
 } BloodotFrame;
 
 static BloodotApi g_api;
 static BloodotClassDesc *g_classes = NULL;
 static uint32_t g_class_count = 0;
 static uint32_t g_class_cap = 0;
-static BloodotMethodDesc *g_methods = NULL;
+/* Not grown, because calls in progress point into it. Untouched pages cost nothing. */
+static BloodotMethodDesc g_methods[BLOODOT_MAX_METHODS];
 static uint32_t g_method_count = 0;
-static uint32_t g_method_cap = 0;
 static BloodotInstance *g_instances = NULL;
 static const BloodotObserver *g_observer = NULL;
 static _Thread_local BloodotFrame *g_frame = NULL;
@@ -193,8 +216,8 @@ static bool bloodot_reserve(void **items, uint32_t *cap, uint32_t needed, size_t
     return true;
 }
 
-static bool emit_now(BloodotEmitContext *e);
-static void emit_free(BloodotEmitContext *e);
+static void pending_run(BloodotPending *p);
+static void pending_free(BloodotPending *p);
 
 /* -------- String / StringName / NodePath / Variant helpers -------- */
 
@@ -234,17 +257,6 @@ static void gd_sn_destroy(GdStringName *sn) {
     }
 }
 
-static uint64_t gd_str_copy_utf8(const GdString *gs, uint8_t *buf, size_t buf_len) {
-    if (!g_api.string_to_utf8 || !gs) return 0;
-    GDExtensionInt needed = g_api.string_to_utf8(gs, NULL, 0);
-    if (needed <= 0) return 0;
-    if (buf && buf_len > 0) {
-        GDExtensionInt to_copy = (GDExtensionInt)buf_len < needed ? (GDExtensionInt)buf_len : needed;
-        g_api.string_to_utf8(gs, (char *)buf, to_copy);
-    }
-    return (uint64_t)needed;
-}
-
 static bool gd_sn_equals_cstr(GDExtensionConstStringNamePtr sn, const char *target) {
     if (!sn || !target || !g_api.ctor_string_from_string_name || !g_api.string_to_utf8) {
         return false;
@@ -279,6 +291,7 @@ static GDExtensionMethodBindPtr gd_get_mb(const char *cls, const char *method, G
 static void gd_load_engine_binds(void) {
     g_api.mb_object_notification = gd_get_mb("Object", "notification", 4023243586LL);
     g_api.mb_object_emit_signal = gd_get_mb("Object", "emit_signal", 4047867050LL);
+    g_api.mb_object_is_class = gd_get_mb("Object", "is_class", 2619796661LL);
 
     GDExtensionMethodBindPtr in_editor = gd_get_mb("Engine", "is_editor_hint", 36873697LL);
     if (g_api.global_get_singleton && in_editor) {
@@ -365,10 +378,14 @@ static bool bloodot_enter(
     if (!bloodot_dispatch) return false;
     if (inst && (inst->flags & BLOODOT_FLAG_POISONED) && slot != BLOODOT_SLOT_FREE) return false;
 
-    BloodotFrame frame = { g_frame, NULL, NULL };
+    BloodotFrame frame = { .prev = g_frame, .inst = inst };
     g_frame = &frame;
+    bool outermost = inst && !inst->running;
+    if (outermost) inst->running = &frame;
     uint32_t status = bloodot_dispatch(
         class_id, slot, (uint64_t)(uintptr_t)inst, (uint64_t)(uintptr_t)ctx, delta);
+    inst = frame.inst; /* NULL if the call freed its own node */
+    if (outermost && inst) inst->running = NULL;
     g_frame = frame.prev;
 
     bool ok = status == BLOODOT_DISPATCH_OK;
@@ -379,15 +396,91 @@ static bool bloodot_enter(
         disable_borrowed(&frame);
     }
 
-    /* A signal handler may free this node, so `inst` is not touched past this point. */
-    BloodotEmitContext *e = frame.head;
-    while (e) {
-        BloodotEmitContext *next = e->next;
-        if (ok && e->finished) emit_now(e);
-        emit_free(e);
-        e = next;
+    /* From here other code runs and may free this node, so `inst` is not touched again. */
+    for (uint32_t i = 0; i < frame.kept_count; i++) g_api.variant_destroy(&frame.kept[i]);
+    free(frame.kept);
+    BloodotPending *p = frame.head;
+    while (p) {
+        BloodotPending *next = p->next;
+        if (ok) pending_run(p);
+        pending_free(p);
+        p = next;
     }
     return ok;
+}
+
+void bloodot_keep(void *object) {
+    BloodotFrame *f = g_frame;
+    if (!f || !object) return;
+    if (!bloodot_reserve((void **)&f->kept, &f->kept_cap, f->kept_count + 1, sizeof(GdVariant))) return;
+    /* A Variant of a RefCounted object holds a reference to it. */
+    g_api.to_variant[GDEXTENSION_VARIANT_TYPE_OBJECT](&f->kept[f->kept_count++], &object);
+}
+
+/* -------- Calls and signals that wait -------- */
+
+static void pending_push(BloodotFrame *frame, BloodotPending *p) {
+    if (frame->tail) frame->tail->next = p; else frame->head = p;
+    frame->tail = p;
+}
+
+/*
+ * Holds a call to a node whose state is in use until that use ends. A call that returns a value
+ * cannot wait, and is refused by the glue instead.
+ */
+static bool bloodot_defer(BloodotInstance *inst, uint32_t slot, const BloodotCallContext *ctx) {
+    BloodotFrame *frame = inst->running ? inst->running : inst->borrower;
+    if (!frame || (inst->flags & BLOODOT_FLAG_POISONED)) return false;
+    BloodotPending *p = (BloodotPending *)calloc(1, sizeof(BloodotPending));
+    if (!p) return false;
+    p->object_id = g_api.object_get_instance_id(inst->godot_obj);
+    p->slot = slot;
+    p->method = ctx ? ctx->method : NULL;
+    p->count = ctx ? ctx->arg_count : 0;
+    for (uint32_t i = 0; i < p->count; i++) g_api.variant_new_copy(&p->args[i], ctx->args[i]);
+    pending_push(frame, p);
+    return true;
+}
+
+static BloodotInstance *bloodot_instance_of(GDObjectInstanceID object_id) {
+    GDExtensionObjectPtr obj = g_api.object_get_instance_from_id(object_id);
+    if (!obj || !g_api.object_get_instance_binding) return NULL;
+    /* Without callbacks this only looks: an object that is not Blood's gives NULL. */
+    BloodotInstance *inst = (BloodotInstance *)g_api.object_get_instance_binding(obj, g_api.library, NULL);
+    return inst && inst->class_id < g_class_count ? inst : NULL;
+}
+
+/* Runs a slot, or queues it if the node is busy and nobody waits for a result. */
+static void bloodot_enter_or_defer(BloodotInstance *inst, uint32_t slot, BloodotCallContext *ctx, double delta) {
+    bool can_wait = ctx ? ctx->method && ctx->method->returns.type == GDEXTENSION_VARIANT_TYPE_NIL
+                        : slot == BLOODOT_SLOT_ENTER_TREE || slot == BLOODOT_SLOT_READY || slot == BLOODOT_SLOT_EXIT_TREE;
+    if (can_wait && bloodot_defer(inst, slot, ctx)) return;
+    bloodot_enter(inst, inst->class_id, slot, ctx, delta);
+}
+
+/* The object may have been freed by an earlier entry of the same queue. */
+static void pending_run(BloodotPending *p) {
+    GDExtensionConstVariantPtr ptrs[BLOODOT_MAX_ARGS + 1];
+    for (uint32_t i = 0; i < p->count; i++) ptrs[i] = &p->args[i];
+    if (p->slot != BLOODOT_SLOT_SIGNAL) {
+        BloodotInstance *inst = bloodot_instance_of(p->object_id);
+        BloodotCallContext ctx = { .args = ptrs, .arg_count = p->count, .method = p->method };
+        if (inst) bloodot_enter_or_defer(inst, p->slot, p->method ? &ctx : NULL, 0.0);
+        return;
+    }
+    GDExtensionObjectPtr obj = g_api.object_get_instance_from_id(p->object_id);
+    if (!obj) return;
+    if (g_observer) g_observer->emitted(obj, ptrs, p->count);
+    GdVariant ret;
+    GDExtensionCallError err = {0};
+    g_api.variant_new_nil(&ret);
+    g_api.object_method_bind_call(g_api.mb_object_emit_signal, obj, ptrs, (GDExtensionInt)p->count, &ret, &err);
+    g_api.variant_destroy(&ret);
+}
+
+static void pending_free(BloodotPending *p) {
+    for (uint32_t i = 0; i < p->count; i++) g_api.variant_destroy(&p->args[i]);
+    free(p);
 }
 
 /* -------- Instance binding & ClassDB callbacks -------- */
@@ -487,6 +580,9 @@ static void bloodot_free_instance(void *p_class_userdata, GDExtensionClassInstan
     BloodotInstance *inst = (BloodotInstance *)p_instance;
     if (!inst) return;
     if (inst->state_box) bloodot_enter(inst, class_id, BLOODOT_SLOT_FREE, NULL, 0.0);
+    for (BloodotFrame *f = g_frame; f; f = f->prev) {
+        if (f->inst == inst) f->inst = NULL;
+    }
     if (inst->prev) inst->prev->next = inst->next; else g_instances = inst->next;
     if (inst->next) inst->next->prev = inst->prev;
     free(inst);
@@ -541,21 +637,54 @@ static void bloodot_call_virtual_with_data(
         if (ctx.event) bloodot_enter(inst, inst->class_id, slot, &ctx, 0.0);
         return;
     }
-    bloodot_enter(inst, inst->class_id, slot, NULL, delta);
+    bloodot_enter_or_defer(inst, slot, NULL, delta);
 }
 
 /* -------- Method call & ptrcall trampolines -------- */
 
-/* Whether a Variant of type `got` may be passed where the method declares `want`. */
-static bool bloodot_arg_compatible(int32_t want, int32_t got) {
-    if (want == got || want == GDEXTENSION_VARIANT_TYPE_NIL) return true;
-    bool got_number = got == GDEXTENSION_VARIANT_TYPE_INT || got == GDEXTENSION_VARIANT_TYPE_FLOAT;
-    switch (want) {
-        case GDEXTENSION_VARIANT_TYPE_FLOAT: return got_number;
-        case GDEXTENSION_VARIANT_TYPE_INT: return got_number || got == GDEXTENSION_VARIANT_TYPE_BOOL;
-        case GDEXTENSION_VARIANT_TYPE_BOOL: return got == GDEXTENSION_VARIANT_TYPE_INT;
-        case GDEXTENSION_VARIANT_TYPE_STRING: return got == GDEXTENSION_VARIANT_TYPE_STRING_NAME;
-        default: return false;
+static bool bloodot_is_class(GDExtensionConstVariantPtr v, const char *class_name) {
+    if (g_api.variant_get_type(v) != GDEXTENSION_VARIANT_TYPE_OBJECT) return false;
+    GDObjectInstanceID id = g_api.variant_get_object_id(v);
+    GDExtensionObjectPtr obj = id ? g_api.object_get_instance_from_id(id) : NULL;
+    if (!obj) return false;
+    GdStringName name = gd_sn_from_cstr(class_name);
+    GDExtensionConstTypePtr args[1] = { &name };
+    uint8_t yes = 0;
+    g_api.object_method_bind_ptrcall(g_api.mb_object_is_class, obj, args, &yes);
+    gd_sn_destroy(&name);
+    return yes != 0;
+}
+
+/*
+ * Whether `v` may be passed for `want`. Blood reads objects as handles of the class named here
+ * without asking again, so a wrong yes would corrupt memory.
+ */
+static bool bloodot_arg_compatible(const BloodotParam *want, GDExtensionConstVariantPtr v) {
+    int32_t got = (int32_t)g_api.variant_get_type(v);
+    if (want->type == BLOODOT_TYPE_ANY) return true;
+    if (got == GDEXTENSION_VARIANT_TYPE_NIL
+        || (got == GDEXTENSION_VARIANT_TYPE_OBJECT && !g_api.variant_get_object_id(v))) return want->optional;
+    bool number = got == GDEXTENSION_VARIANT_TYPE_INT || got == GDEXTENSION_VARIANT_TYPE_FLOAT;
+    switch (want->type) {
+        case GDEXTENSION_VARIANT_TYPE_FLOAT: return number;
+        case GDEXTENSION_VARIANT_TYPE_INT: return number || got == GDEXTENSION_VARIANT_TYPE_BOOL;
+        case GDEXTENSION_VARIANT_TYPE_BOOL: return got == GDEXTENSION_VARIANT_TYPE_BOOL || got == GDEXTENSION_VARIANT_TYPE_INT;
+        case GDEXTENSION_VARIANT_TYPE_STRING:
+            return got == GDEXTENSION_VARIANT_TYPE_STRING || got == GDEXTENSION_VARIANT_TYPE_STRING_NAME
+                || got == GDEXTENSION_VARIANT_TYPE_NODE_PATH;
+        case GDEXTENSION_VARIANT_TYPE_OBJECT: return bloodot_is_class(v, want->class_name);
+        case GDEXTENSION_VARIANT_TYPE_ARRAY: {
+            if (!want->class_name[0]) return got >= GDEXTENSION_VARIANT_TYPE_ARRAY;
+            if (got != GDEXTENSION_VARIANT_TYPE_ARRAY) return false;
+            uint64_t array = 0;
+            g_api.from_variant[GDEXTENSION_VARIANT_TYPE_ARRAY](&array, (GDExtensionVariantPtr)v);
+            int64_t n = bloodot_value_size(GDEXTENSION_VARIANT_TYPE_ARRAY, &array);
+            bool ok = true;
+            for (int64_t i = 0; ok && i < n; i++) ok = bloodot_is_class(g_api.array_at(&array, i), want->class_name);
+            bloodot_value_free(GDEXTENSION_VARIANT_TYPE_ARRAY, &array);
+            return ok;
+        }
+        default: return got == want->type;
     }
 }
 
@@ -591,23 +720,20 @@ static void bloodot_method_call(
         return;
     }
     for (uint32_t i = 0; i < m->arg_count; i++) {
-        if (!bloodot_arg_compatible(m->arg_types[i], (int32_t)g_api.variant_get_type(p_args[i]))) {
+        if (!bloodot_arg_compatible(&m->args[i], p_args[i])) {
             if (r_error) {
                 r_error->error = GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT;
                 r_error->argument = (int32_t)i;
-                r_error->expected = m->arg_types[i];
+                r_error->expected = m->args[i].type;
             }
             return;
         }
     }
 
-    BloodotCallContext ctx;
-    ctx.args = p_args;
-    ctx.arg_count = p_argument_count > 0 ? (uint32_t)p_argument_count : 0;
-    ctx.ret = r_return;
-    ctx.has_ret = (r_return != NULL);
-
-    bloodot_enter((BloodotInstance *)p_instance, m->class_id, m->slot, &ctx, 0.0);
+    BloodotCallContext ctx = {
+        .args = p_args, .arg_count = m->arg_count, .ret = r_return, .has_ret = r_return != NULL, .method = m,
+    };
+    bloodot_enter_or_defer((BloodotInstance *)p_instance, m->slot, &ctx, 0.0);
 }
 
 static void bloodot_method_ptrcall(
@@ -622,38 +748,42 @@ static void bloodot_method_ptrcall(
 
     GdVariant vargs[BLOODOT_MAX_ARGS];
     GDExtensionConstVariantPtr vptrs[BLOODOT_MAX_ARGS];
-    uint32_t count = m->arg_count <= BLOODOT_MAX_ARGS ? m->arg_count : BLOODOT_MAX_ARGS;
-
-    for (uint32_t i = 0; i < count; i++) {
-        int32_t ty = m->arg_types[i];
-        if (ty > 0 && ty < GDEXTENSION_VARIANT_TYPE_VARIANT_MAX && g_api.to_variant[ty] && p_args && p_args[i]) {
-            g_api.to_variant[ty](&vargs[i], (void *)p_args[i]);
-        } else {
-            g_api.variant_new_nil(&vargs[i]);
-        }
+    bool fits = true;
+    for (uint32_t i = 0; i < m->arg_count; i++) {
+        int32_t type = m->args[i].type;
+        bool as_variant = type == BLOODOT_TYPE_ANY || (m->args[i].optional && type != GDEXTENSION_VARIANT_TYPE_OBJECT);
+        if (as_variant) g_api.variant_new_copy(&vargs[i], (GDExtensionConstVariantPtr)p_args[i]);
+        else g_api.to_variant[type](&vargs[i], (void *)p_args[i]);
         vptrs[i] = &vargs[i];
+        if (!bloodot_arg_compatible(&m->args[i], vptrs[i])) fits = false;
     }
 
     GdVariant vret;
     g_api.variant_new_nil(&vret);
+    BloodotCallContext ctx = {
+        .args = vptrs, .arg_count = m->arg_count, .ret = &vret, .has_ret = r_ret != NULL, .method = m,
+    };
+    if (fits) {
+        bloodot_enter_or_defer((BloodotInstance *)p_instance, m->slot, &ctx, 0.0);
+    } else {
+        char text[256];
+        snprintf(text, sizeof(text), "bloodot: %s.%s was called with an argument of the wrong class, or null",
+            g_classes[m->class_id].name, m->name);
+        g_api.print_error(text, m->name, "bloodot", 0, 0);
+    }
 
-    BloodotCallContext ctx;
-    ctx.args = vptrs;
-    ctx.arg_count = count;
-    ctx.ret = &vret;
-    ctx.has_ret = (m->return_type != GDEXTENSION_VARIANT_TYPE_NIL && r_ret != NULL);
-
-    bloodot_enter((BloodotInstance *)p_instance, m->class_id, m->slot, &ctx, 0.0);
-
-    if (r_ret && m->return_type > 0 && m->return_type < GDEXTENSION_VARIANT_TYPE_VARIANT_MAX && g_api.from_variant[m->return_type]
-        && (int32_t)g_api.variant_get_type(&vret) == m->return_type) {
-        g_api.from_variant[m->return_type](r_ret, &vret);
+    /* Godot gives a valid value to assign to, not raw memory. */
+    int32_t type = m->returns.type;
+    if (r_ret && (type == BLOODOT_TYPE_ANY || (m->returns.optional && type != GDEXTENSION_VARIANT_TYPE_OBJECT))) {
+        g_api.variant_destroy(r_ret);
+        g_api.variant_new_copy(r_ret, &vret);
+    } else if (r_ret && type > 0 && (int32_t)g_api.variant_get_type(&vret) == type) {
+        bloodot_value_free(type, r_ret);
+        g_api.from_variant[type](r_ret, &vret);
     }
 
     g_api.variant_destroy(&vret);
-    for (uint32_t i = 0; i < count; i++) {
-        g_api.variant_destroy(&vargs[i]);
-    }
+    for (uint32_t i = 0; i < m->arg_count; i++) g_api.variant_destroy(&vargs[i]);
 }
 
 /* -------- GDExtension lifecycle callbacks -------- */
@@ -720,6 +850,8 @@ uint8_t bloodot_bootstrap(
     LOAD_PROC(variant_new_copy, GDExtensionInterfaceVariantNewCopy, "variant_new_copy");
     LOAD_PROC(variant_destroy, GDExtensionInterfaceVariantDestroy, "variant_destroy");
     LOAD_PROC(variant_get_type, GDExtensionInterfaceVariantGetType, "variant_get_type");
+    LOAD_PROC(variant_get_object_id, GDExtensionInterfaceVariantGetObjectInstanceId, "variant_get_object_instance_id");
+    LOAD_PROC(array_at, GDExtensionInterfaceArrayOperatorIndexConst, "array_operator_index_const");
     LOAD_PROC(get_variant_from_type, GDExtensionInterfaceGetVariantFromTypeConstructor, "get_variant_from_type_constructor");
     LOAD_PROC(get_variant_to_type, GDExtensionInterfaceGetVariantToTypeConstructor, "get_variant_to_type_constructor");
     LOAD_PROC(variant_get_ptr_constructor, GDExtensionInterfaceVariantGetPtrConstructor, "variant_get_ptr_constructor");
@@ -928,87 +1060,97 @@ static void split_csv_name(
     snprintf(out_buf, out_cap, "arg%u", index);
 }
 
+/* `class_name` is a class, `?` for a value that may be null, or both, as in `Node2D?`. */
+static BloodotParam read_param(int32_t type, const uint8_t *classes, size_t classes_len, uint32_t index) {
+    BloodotParam p = { .type = type };
+    split_csv_name(classes, classes_len, index, p.class_name, sizeof(p.class_name));
+    size_t n = strlen(p.class_name);
+    if (n && p.class_name[n - 1] == '?') {
+        p.optional = true;
+        p.class_name[n - 1] = '\0';
+    }
+    return p;
+}
+
+/* What Godot is told about a parameter, result or property. Frees nothing: see info_free. */
+typedef struct {
+    GDExtensionPropertyInfo info;
+    GdStringName name, class_name;
+    GdString hint;
+} BloodotInfo;
+
+static void info_init(BloodotInfo *out, const BloodotParam *p, const char *name) {
+    memset(out, 0, sizeof(*out));
+    bool object = p->type == GDEXTENSION_VARIANT_TYPE_OBJECT;
+    /* Godot has no "int or null", so such a value is declared as any Variant. */
+    bool any = p->type == BLOODOT_TYPE_ANY || (p->optional && !object);
+    out->name = gd_sn_from_cstr(name);
+    out->class_name = gd_sn_from_cstr(object ? p->class_name : "");
+    out->hint = gd_str_from_cstr("");
+    out->info.type = any ? GDEXTENSION_VARIANT_TYPE_NIL : (GDExtensionVariantType)p->type;
+    out->info.name = &out->name;
+    out->info.class_name = &out->class_name;
+    out->info.hint_string = &out->hint;
+    out->info.usage = BLOODOT_USAGE_DEFAULT | (any ? BLOODOT_USAGE_NIL_IS_VARIANT : 0);
+}
+
+static void info_free(BloodotInfo *i) {
+    gd_str_destroy(&i->hint);
+    gd_sn_destroy(&i->class_name);
+    gd_sn_destroy(&i->name);
+}
+
 uint8_t bloodot_bind_method(
     uint32_t class_id,
     uint32_t slot,
-    const uint8_t *class_name, size_t class_name_len,
     const uint8_t *method_name, size_t method_name_len,
-    int32_t return_type,
-    uint32_t arg_count,
-    const int32_t *arg_types, size_t arg_types_len,
-    const uint8_t *arg_names_csv, size_t arg_names_csv_len,
-    uint32_t method_flags
+    const int32_t *types, size_t types_len,
+    const uint8_t *classes_csv, size_t classes_csv_len,
+    const uint8_t *names_csv, size_t names_csv_len
 ) {
     if (!g_api.register_method || class_id >= g_class_count) return 0;
-    if (arg_count > BLOODOT_MAX_ARGS || arg_count > arg_types_len) return 0;
-
-    if (!bloodot_reserve((void **)&g_methods, &g_method_cap, g_method_count + 1, sizeof(*g_methods))) return 0;
+    if (types_len < 1 || types_len > BLOODOT_MAX_ARGS + 1 || g_method_count >= BLOODOT_MAX_METHODS) return 0;
 
     uint32_t mid = g_method_count++;
     BloodotMethodDesc *m = &g_methods[mid];
+    memset(m, 0, sizeof(*m));
     m->class_id = class_id;
     m->slot = slot;
-    m->return_type = return_type;
-    m->arg_count = arg_count;
+    m->arg_count = (uint32_t)types_len - 1;
     copy_cstr_trunc(m->name, sizeof(m->name), method_name, method_name_len);
-    for (uint32_t i = 0; i < arg_count; i++) {
-        m->arg_types[i] = arg_types[i];
-    }
+    m->returns = read_param(types[0], classes_csv, classes_csv_len, 0);
 
-    GdStringName class_sn = gd_sn_from_bytes(class_name, class_name_len);
-    GdStringName method_sn = gd_sn_from_bytes(method_name, method_name_len);
-    GdStringName empty_sn = gd_sn_from_cstr("");
-    GdString empty_str = gd_str_from_cstr("");
-
-    GDExtensionPropertyInfo ret_info;
-    memset(&ret_info, 0, sizeof(ret_info));
-    ret_info.type = (GDExtensionVariantType)return_type;
-    ret_info.name = &empty_sn;
-    ret_info.class_name = &empty_sn;
-    ret_info.hint = 0;
-    ret_info.hint_string = &empty_str;
-    ret_info.usage = 6; /* PROPERTY_USAGE_DEFAULT */
-
+    BloodotInfo returns, args[BLOODOT_MAX_ARGS];
     GDExtensionPropertyInfo arg_infos[BLOODOT_MAX_ARGS];
-    GDExtensionClassMethodArgumentMetadata arg_metas[BLOODOT_MAX_ARGS];
-    GdStringName arg_name_sns[BLOODOT_MAX_ARGS];
-    memset(arg_infos, 0, sizeof(arg_infos));
-    memset(arg_metas, 0, sizeof(arg_metas));
-
-    for (uint32_t i = 0; i < arg_count; i++) {
-        char nm[64];
-        split_csv_name(arg_names_csv, arg_names_csv_len, i, nm, sizeof(nm));
-        arg_name_sns[i] = gd_sn_from_cstr(nm);
-        arg_infos[i].type = (GDExtensionVariantType)arg_types[i];
-        arg_infos[i].name = &arg_name_sns[i];
-        arg_infos[i].class_name = &empty_sn;
-        arg_infos[i].hint = 0;
-        arg_infos[i].hint_string = &empty_str;
-        arg_infos[i].usage = 6;
-        arg_metas[i] = GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE;
+    GDExtensionClassMethodArgumentMetadata arg_metas[BLOODOT_MAX_ARGS] = {0};
+    info_init(&returns, &m->returns, "");
+    for (uint32_t i = 0; i < m->arg_count; i++) {
+        char name[64];
+        split_csv_name(names_csv, names_csv_len, i + 1, name, sizeof(name));
+        m->args[i] = read_param(types[i + 1], classes_csv, classes_csv_len, i + 1);
+        info_init(&args[i], &m->args[i], name);
+        arg_infos[i] = args[i].info;
     }
 
+    GdStringName class_sn = gd_sn_from_cstr(g_classes[class_id].name);
+    GdStringName method_sn = gd_sn_from_cstr(m->name);
+    bool has_return = m->returns.type != GDEXTENSION_VARIANT_TYPE_NIL;
     GDExtensionClassMethodInfo info;
     memset(&info, 0, sizeof(info));
     info.name = &method_sn;
     info.method_userdata = (void *)(uintptr_t)mid;
     info.call_func = bloodot_method_call;
     info.ptrcall_func = bloodot_method_ptrcall;
-    info.method_flags = method_flags ? method_flags : GDEXTENSION_METHOD_FLAGS_DEFAULT;
-    info.has_return_value = (return_type != GDEXTENSION_VARIANT_TYPE_NIL) ? 1 : 0;
-    info.return_value_info = (return_type != GDEXTENSION_VARIANT_TYPE_NIL) ? &ret_info : NULL;
-    info.return_value_metadata = GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE;
-    info.argument_count = arg_count;
-    info.arguments_info = arg_count > 0 ? arg_infos : NULL;
-    info.arguments_metadata = arg_count > 0 ? arg_metas : NULL;
-
+    info.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
+    info.has_return_value = has_return;
+    info.return_value_info = has_return ? &returns.info : NULL;
+    info.argument_count = m->arg_count;
+    info.arguments_info = m->arg_count ? arg_infos : NULL;
+    info.arguments_metadata = m->arg_count ? arg_metas : NULL;
     g_api.register_method(g_api.library, &class_sn, &info);
 
-    for (uint32_t i = 0; i < arg_count; i++) {
-        gd_sn_destroy(&arg_name_sns[i]);
-    }
-    gd_str_destroy(&empty_str);
-    gd_sn_destroy(&empty_sn);
+    for (uint32_t i = 0; i < m->arg_count; i++) info_free(&args[i]);
+    info_free(&returns);
     gd_sn_destroy(&method_sn);
     gd_sn_destroy(&class_sn);
     return 1;
@@ -1018,80 +1160,58 @@ uint8_t bloodot_register_property(
     const uint8_t *class_name, size_t class_name_len,
     const uint8_t *prop_name, size_t prop_name_len,
     int32_t prop_type,
+    const uint8_t *prop_class, size_t prop_class_len,
     uint32_t hint,
     const uint8_t *hint_string, size_t hint_string_len,
-    uint32_t usage,
     const uint8_t *getter_name, size_t getter_name_len,
     const uint8_t *setter_name, size_t setter_name_len
 ) {
     if (!g_api.register_property) return 0;
 
+    char name[128];
+    copy_cstr_trunc(name, sizeof(name), prop_name, prop_name_len);
+    BloodotParam p = read_param(prop_type, prop_class, prop_class_len, 0);
+    BloodotInfo prop;
+    info_init(&prop, &p, name);
+    gd_str_destroy(&prop.hint);
+    prop.hint = gd_str_from_bytes(hint_string, hint_string_len);
+    prop.info.hint = hint;
+
     GdStringName class_sn = gd_sn_from_bytes(class_name, class_name_len);
-    GdStringName prop_sn = gd_sn_from_bytes(prop_name, prop_name_len);
-    GdStringName empty_sn = gd_sn_from_cstr("");
-    GdString hint_str = gd_str_from_bytes(hint_string, hint_string_len);
     GdStringName getter_sn = gd_sn_from_bytes(getter_name, getter_name_len);
     GdStringName setter_sn = gd_sn_from_bytes(setter_name, setter_name_len);
-
-    GDExtensionPropertyInfo info;
-    memset(&info, 0, sizeof(info));
-    info.type = (GDExtensionVariantType)prop_type;
-    info.name = &prop_sn;
-    info.class_name = &empty_sn;
-    info.hint = hint;
-    info.hint_string = &hint_str;
-    info.usage = usage ? usage : 6; /* PROPERTY_USAGE_DEFAULT = STORAGE | EDITOR */
-
-    g_api.register_property(g_api.library, &class_sn, &info, &setter_sn, &getter_sn);
-
+    g_api.register_property(g_api.library, &class_sn, &prop.info, &setter_sn, &getter_sn);
     gd_sn_destroy(&setter_sn);
     gd_sn_destroy(&getter_sn);
-    gd_str_destroy(&hint_str);
-    gd_sn_destroy(&empty_sn);
-    gd_sn_destroy(&prop_sn);
     gd_sn_destroy(&class_sn);
+    info_free(&prop);
     return 1;
 }
 
 uint8_t bloodot_register_signal(
     const uint8_t *class_name, size_t class_name_len,
     const uint8_t *signal_name, size_t signal_name_len,
-    uint32_t arg_count,
-    const int32_t *arg_types, size_t arg_types_len,
-    const uint8_t *arg_names_csv, size_t arg_names_csv_len
+    const int32_t *types, size_t types_len,
+    const uint8_t *classes_csv, size_t classes_csv_len,
+    const uint8_t *names_csv, size_t names_csv_len
 ) {
-    if (!g_api.register_signal || arg_count > BLOODOT_MAX_ARGS || arg_count > arg_types_len) return 0;
+    if (!g_api.register_signal || types_len > BLOODOT_MAX_ARGS) return 0;
 
-    GdStringName class_sn = gd_sn_from_bytes(class_name, class_name_len);
-    GdStringName sig_sn = gd_sn_from_bytes(signal_name, signal_name_len);
-    GdStringName empty_sn = gd_sn_from_cstr("");
-    GdString empty_str = gd_str_from_cstr("");
-
+    BloodotInfo args[BLOODOT_MAX_ARGS];
     GDExtensionPropertyInfo arg_infos[BLOODOT_MAX_ARGS];
-    GdStringName arg_sns[BLOODOT_MAX_ARGS];
-    memset(arg_infos, 0, sizeof(arg_infos));
-
-    for (uint32_t i = 0; i < arg_count; i++) {
-        char nm[64];
-        split_csv_name(arg_names_csv, arg_names_csv_len, i, nm, sizeof(nm));
-        arg_sns[i] = gd_sn_from_cstr(nm);
-        arg_infos[i].type = (GDExtensionVariantType)arg_types[i];
-        arg_infos[i].name = &arg_sns[i];
-        arg_infos[i].class_name = &empty_sn;
-        arg_infos[i].hint = 0;
-        arg_infos[i].hint_string = &empty_str;
-        arg_infos[i].usage = 6;
+    for (uint32_t i = 0; i < types_len; i++) {
+        char name[64];
+        split_csv_name(names_csv, names_csv_len, i, name, sizeof(name));
+        BloodotParam p = read_param(types[i], classes_csv, classes_csv_len, i);
+        info_init(&args[i], &p, name);
+        arg_infos[i] = args[i].info;
     }
-
-    g_api.register_signal(g_api.library, &class_sn, &sig_sn, arg_count > 0 ? arg_infos : NULL, (GDExtensionInt)arg_count);
-
-    for (uint32_t i = 0; i < arg_count; i++) {
-        gd_sn_destroy(&arg_sns[i]);
-    }
-    gd_str_destroy(&empty_str);
-    gd_sn_destroy(&empty_sn);
-    gd_sn_destroy(&sig_sn);
+    GdStringName class_sn = gd_sn_from_bytes(class_name, class_name_len);
+    GdStringName signal_sn = gd_sn_from_bytes(signal_name, signal_name_len);
+    g_api.register_signal(g_api.library, &class_sn, &signal_sn, types_len ? arg_infos : NULL, (GDExtensionInt)types_len);
+    gd_sn_destroy(&signal_sn);
     gd_sn_destroy(&class_sn);
+    for (uint32_t i = 0; i < types_len; i++) info_free(&args[i]);
     return 1;
 }
 
@@ -1113,12 +1233,8 @@ void bloodot_instance_set_state_box(uint64_t inst_ptr, uint64_t state_box) {
 }
 
 uint64_t bloodot_borrow(uint64_t object_id, const uint8_t *class_name, size_t class_name_len) {
-    if (!g_frame || !g_api.object_get_instance_binding) return 0;
-    GDExtensionObjectPtr obj = g_api.object_get_instance_from_id((GDObjectInstanceID)object_id);
-    if (!obj) return 0;
-    /* Without callbacks this only looks: an object that is not Blood's gives NULL. */
-    BloodotInstance *inst = (BloodotInstance *)g_api.object_get_instance_binding(obj, g_api.library, NULL);
-    if (!inst || inst->class_id >= g_class_count) return 0;
+    BloodotInstance *inst = g_frame ? bloodot_instance_of((GDObjectInstanceID)object_id) : NULL;
+    if (!inst) return 0;
     const char *name = g_classes[inst->class_id].name;
     if (strlen(name) != class_name_len || memcmp(name, class_name, class_name_len) != 0) return 0;
     if (inst->borrower || (inst->flags & BLOODOT_FLAG_POISONED)) return 0;
@@ -1127,9 +1243,7 @@ uint64_t bloodot_borrow(uint64_t object_id, const uint8_t *class_name, size_t cl
 }
 
 void bloodot_give_back(uint64_t object_id) {
-    GDExtensionObjectPtr obj = g_api.object_get_instance_from_id((GDObjectInstanceID)object_id);
-    if (!obj) return;
-    BloodotInstance *inst = (BloodotInstance *)g_api.object_get_instance_binding(obj, g_api.library, NULL);
+    BloodotInstance *inst = bloodot_instance_of((GDObjectInstanceID)object_id);
     if (inst && inst->borrower == g_frame) inst->borrower = NULL;
 }
 
@@ -1166,308 +1280,71 @@ uint8_t bloodot_instance_state(uint64_t inst_ptr, uint32_t slot, const void *arg
     BloodotInstance *inst = (BloodotInstance *)(uintptr_t)inst_ptr;
     if (!inst || slot < BLOODOT_SLOT_STATE_GET || slot > BLOODOT_SLOT_STATE_SET) return 0;
     GDExtensionConstVariantPtr args[1] = { arg };
-    BloodotCallContext ctx = { args, arg ? 1u : 0u, ret, true, NULL };
+    BloodotCallContext ctx = { .args = args, .arg_count = arg ? 1u : 0u, .ret = ret, .has_ret = true };
     return bloodot_enter(inst, inst->class_id, slot, &ctx, 0.0) ? 1 : 0;
 }
 
-/* -------- Call context: argument readers -------- */
+/* -------- Call context -------- */
 
 uint64_t bloodot_event_object(uint64_t ctx_ptr) {
     BloodotCallContext *ctx = (BloodotCallContext *)(uintptr_t)ctx_ptr;
     return ctx ? (uint64_t)(uintptr_t)ctx->event : 0;
 }
 
-static GDExtensionConstVariantPtr get_arg_variant(uint64_t ctx_ptr, uint32_t idx) {
+uint64_t bloodot_args(uint64_t ctx_ptr) {
     BloodotCallContext *ctx = (BloodotCallContext *)(uintptr_t)ctx_ptr;
-    if (!ctx || !ctx->args || idx >= ctx->arg_count) return NULL;
-    return ctx->args[idx];
+    BloodotBytes *out = bloodot_out();
+    uint32_t n = ctx ? ctx->arg_count : 0;
+    bloodot_value_put_text(out, NULL, 0);
+    memcpy(out->data, &n, 4);
+    for (uint32_t i = 0; i < n; i++) {
+        /* bloodot_arg_compatible has checked the objects, so Blood may take them as this class. */
+        const char *cls = ctx->method ? ctx->method->args[i].class_name : "";
+        bloodot_value_put_text(out, cls, strlen(cls));
+        bloodot_value_write(out, BLOODOT_VALUE_ANY, ctx->args[i]);
+    }
+    return out->len;
 }
 
-uint32_t bloodot_arg_count(uint64_t ctx_ptr) {
+uint8_t bloodot_ret(uint64_t ctx_ptr, const uint8_t *value, size_t value_len) {
     BloodotCallContext *ctx = (BloodotCallContext *)(uintptr_t)ctx_ptr;
-    return ctx ? ctx->arg_count : 0;
-}
-
-int32_t bloodot_arg_type(uint64_t ctx_ptr, uint32_t idx) {
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v || !g_api.variant_get_type) return GDEXTENSION_VARIANT_TYPE_NIL;
-    return (int32_t)g_api.variant_get_type(v);
-}
-
-uint8_t bloodot_arg_bool(uint64_t ctx_ptr, uint32_t idx) {
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v) return 0;
-    GDExtensionVariantType t = g_api.variant_get_type(v);
-    if (t == GDEXTENSION_VARIANT_TYPE_BOOL) {
-        uint8_t out = 0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_BOOL](&out, (GDExtensionVariantPtr)v);
-        return out ? 1 : 0;
-    }
-    if (t == GDEXTENSION_VARIANT_TYPE_INT) {
-        int64_t out = 0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_INT](&out, (GDExtensionVariantPtr)v);
-        return out != 0 ? 1 : 0;
-    }
-    return 0;
-}
-
-int64_t bloodot_arg_i64(uint64_t ctx_ptr, uint32_t idx) {
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v) return 0;
-    GDExtensionVariantType t = g_api.variant_get_type(v);
-    if (t == GDEXTENSION_VARIANT_TYPE_INT) {
-        int64_t out = 0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_INT](&out, (GDExtensionVariantPtr)v);
-        return out;
-    }
-    if (t == GDEXTENSION_VARIANT_TYPE_FLOAT) {
-        double out = 0.0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_FLOAT](&out, (GDExtensionVariantPtr)v);
-        return (int64_t)out;
-    }
-    if (t == GDEXTENSION_VARIANT_TYPE_BOOL) {
-        uint8_t out = 0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_BOOL](&out, (GDExtensionVariantPtr)v);
-        return out ? 1 : 0;
-    }
-    return 0;
-}
-
-double bloodot_arg_f64(uint64_t ctx_ptr, uint32_t idx) {
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v) return 0.0;
-    GDExtensionVariantType t = g_api.variant_get_type(v);
-    if (t == GDEXTENSION_VARIANT_TYPE_FLOAT) {
-        double out = 0.0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_FLOAT](&out, (GDExtensionVariantPtr)v);
-        return out;
-    }
-    if (t == GDEXTENSION_VARIANT_TYPE_INT) {
-        int64_t out = 0;
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_INT](&out, (GDExtensionVariantPtr)v);
-        return (double)out;
-    }
-    return 0.0;
-}
-
-void bloodot_arg_vec2(uint64_t ctx_ptr, uint32_t idx, BloodotVec2 *out) {
-    if (!out) return;
-    out->x = 0.0f;
-    out->y = 0.0f;
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v || g_api.variant_get_type(v) != GDEXTENSION_VARIANT_TYPE_VECTOR2) return;
-    g_api.from_variant[GDEXTENSION_VARIANT_TYPE_VECTOR2](out, (GDExtensionVariantPtr)v);
-}
-
-void bloodot_arg_vec3(uint64_t ctx_ptr, uint32_t idx, BloodotVec3 *out) {
-    if (!out) return;
-    out->x = 0.0f;
-    out->y = 0.0f;
-    out->z = 0.0f;
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v || g_api.variant_get_type(v) != GDEXTENSION_VARIANT_TYPE_VECTOR3) return;
-    g_api.from_variant[GDEXTENSION_VARIANT_TYPE_VECTOR3](out, (GDExtensionVariantPtr)v);
-}
-
-void bloodot_arg_color(uint64_t ctx_ptr, uint32_t idx, BloodotColor *out) {
-    if (!out) return;
-    out->r = 0.0f; out->g = 0.0f; out->b = 0.0f; out->a = 1.0f;
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v || g_api.variant_get_type(v) != GDEXTENSION_VARIANT_TYPE_COLOR) return;
-    g_api.from_variant[GDEXTENSION_VARIANT_TYPE_COLOR](out, (GDExtensionVariantPtr)v);
-}
-
-uint64_t bloodot_arg_object(uint64_t ctx_ptr, uint32_t idx) {
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v || g_api.variant_get_type(v) != GDEXTENSION_VARIANT_TYPE_OBJECT) return 0;
-    GDExtensionObjectPtr out = NULL;
-    g_api.from_variant[GDEXTENSION_VARIANT_TYPE_OBJECT](&out, (GDExtensionVariantPtr)v);
-    return (uint64_t)(uintptr_t)out;
-}
-
-uint64_t bloodot_arg_string(uint64_t ctx_ptr, uint32_t idx, uint8_t *buf, size_t buf_len) {
-    GDExtensionConstVariantPtr v = get_arg_variant(ctx_ptr, idx);
-    if (!v) return 0;
-    GDExtensionVariantType t = g_api.variant_get_type(v);
-    if (t == GDEXTENSION_VARIANT_TYPE_STRING) {
-        GdString gs = {0};
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_STRING](&gs, (GDExtensionVariantPtr)v);
-        uint64_t n = gd_str_copy_utf8(&gs, buf, buf_len);
-        gd_str_destroy(&gs);
-        return n;
-    }
-    if (t == GDEXTENSION_VARIANT_TYPE_STRING_NAME && g_api.ctor_string_from_string_name) {
-        GdStringName sn = {0};
-        g_api.from_variant[GDEXTENSION_VARIANT_TYPE_STRING_NAME](&sn, (GDExtensionVariantPtr)v);
-        GdString gs = {0};
-        GDExtensionConstTypePtr args[1] = { &sn };
-        g_api.ctor_string_from_string_name(&gs, args);
-        uint64_t n = gd_str_copy_utf8(&gs, buf, buf_len);
-        gd_str_destroy(&gs);
-        gd_sn_destroy(&sn);
-        return n;
-    }
-    return 0;
-}
-
-/* -------- Call context: return value writers -------- */
-
-static void set_ret_variant(uint64_t ctx_ptr, GDExtensionVariantType ty, void *value_ptr) {
-    BloodotCallContext *ctx = (BloodotCallContext *)(uintptr_t)ctx_ptr;
-    if (!ctx || !ctx->has_ret || !ctx->ret) return;
+    if (!ctx || !ctx->has_ret || !ctx->ret) return 1;
+    BloodotReader in = { value, value + value_len };
+    BloodotSlot v;
+    if (!bloodot_value_read(&in, BLOODOT_VALUE_ANY, &v)) return 0;
     g_api.variant_destroy(ctx->ret);
-    if (ty == GDEXTENSION_VARIANT_TYPE_NIL || !g_api.to_variant[ty]) {
-        g_api.variant_new_nil(ctx->ret);
-    } else {
-        g_api.to_variant[ty](ctx->ret, value_ptr);
-    }
+    g_api.variant_new_copy(ctx->ret, &v);
+    g_api.variant_destroy(&v);
+    return 1;
 }
 
-void bloodot_ret_nil(uint64_t ctx_ptr) {
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_NIL, NULL);
-}
+/* -------- Signal emission -------- */
 
-void bloodot_ret_bool(uint64_t ctx_ptr, uint8_t v) {
-    uint8_t b = v ? 1 : 0;
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_BOOL, &b);
-}
-
-void bloodot_ret_i64(uint64_t ctx_ptr, int64_t v) {
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_INT, &v);
-}
-
-void bloodot_ret_f64(uint64_t ctx_ptr, double v) {
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_FLOAT, &v);
-}
-
-void bloodot_ret_vec2(uint64_t ctx_ptr, float x, float y) {
-    BloodotVec2 vec = { x, y };
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_VECTOR2, &vec);
-}
-
-void bloodot_ret_vec3(uint64_t ctx_ptr, float x, float y, float z) {
-    BloodotVec3 vec = { x, y, z };
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_VECTOR3, &vec);
-}
-
-void bloodot_ret_color(uint64_t ctx_ptr, float r, float g, float b, float a) {
-    BloodotColor c = { r, g, b, a };
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_COLOR, &c);
-}
-
-void bloodot_ret_object(uint64_t ctx_ptr, uint64_t obj_ptr) {
-    GDExtensionObjectPtr o = (GDExtensionObjectPtr)(uintptr_t)obj_ptr;
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_OBJECT, &o);
-}
-
-void bloodot_ret_string(uint64_t ctx_ptr, const uint8_t *s, size_t s_len) {
-    GdString gs = gd_str_from_bytes(s, s_len);
-    set_ret_variant(ctx_ptr, GDEXTENSION_VARIANT_TYPE_STRING, &gs);
-    gd_str_destroy(&gs);
-}
-
-/* -------- Signal emission builder -------- */
-
-uint64_t bloodot_emit_begin(uint64_t obj_ptr, const uint8_t *signal_name, size_t signal_name_len) {
+uint8_t bloodot_emit(
+    uint64_t obj_ptr, const uint8_t *signal_name, size_t signal_name_len, const uint8_t *args, size_t args_len
+) {
     if (!obj_ptr || !g_api.mb_object_emit_signal) return 0;
-    BloodotEmitContext *e = (BloodotEmitContext *)calloc(1, sizeof(BloodotEmitContext));
-    if (!e) return 0;
-    e->object_id = g_api.object_get_instance_id((GDExtensionConstObjectPtr)(uintptr_t)obj_ptr);
-    GdStringName sn = gd_sn_from_bytes(signal_name, signal_name_len);
-    g_api.to_variant[GDEXTENSION_VARIANT_TYPE_STRING_NAME](&e->args[0], &sn);
-    gd_sn_destroy(&sn);
-    e->count = 1;
-    if (g_frame) {
-        /* Queued from the start, so a trap between begin and finish cannot leak it. */
-        if (g_frame->tail) g_frame->tail->next = e; else g_frame->head = e;
-        g_frame->tail = e;
+    BloodotPending *p = (BloodotPending *)calloc(1, sizeof(BloodotPending));
+    if (!p) return 0;
+    p->object_id = g_api.object_get_instance_id((GDExtensionConstObjectPtr)(uintptr_t)obj_ptr);
+    p->slot = BLOODOT_SLOT_SIGNAL;
+    GdStringName name = gd_sn_from_bytes(signal_name, signal_name_len);
+    g_api.to_variant[GDEXTENSION_VARIANT_TYPE_STRING_NAME](&p->args[p->count++], &name);
+    gd_sn_destroy(&name);
+
+    BloodotReader in = { args, args + args_len };
+    uint32_t n = bloodot_value_count(&in);
+    bool ok = n <= BLOODOT_MAX_ARGS;
+    for (uint32_t i = 0; ok && i < n; i++) {
+        BloodotSlot v;
+        ok = bloodot_value_read(&in, BLOODOT_VALUE_ANY, &v);
+        if (ok) memcpy(&p->args[p->count++], &v, sizeof(GdVariant));
     }
-    return (uint64_t)(uintptr_t)e;
-}
-
-static void emit_push_typed(uint64_t emit_ptr, GDExtensionVariantType ty, void *val) {
-    BloodotEmitContext *e = (BloodotEmitContext *)(uintptr_t)emit_ptr;
-    if (!e || e->count >= BLOODOT_MAX_ARGS + 1 || !g_api.to_variant[ty]) return;
-    g_api.to_variant[ty](&e->args[e->count++], val);
-}
-
-void bloodot_emit_push_bool(uint64_t emit_ptr, uint8_t v) {
-    uint8_t b = v ? 1 : 0;
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_BOOL, &b);
-}
-
-void bloodot_emit_push_i64(uint64_t emit_ptr, int64_t v) {
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_INT, &v);
-}
-
-void bloodot_emit_push_f64(uint64_t emit_ptr, double v) {
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_FLOAT, &v);
-}
-
-void bloodot_emit_push_vec2(uint64_t emit_ptr, float x, float y) {
-    BloodotVec2 vec = { x, y };
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_VECTOR2, &vec);
-}
-
-void bloodot_emit_push_vec3(uint64_t emit_ptr, float x, float y, float z) {
-    BloodotVec3 vec = { x, y, z };
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_VECTOR3, &vec);
-}
-
-void bloodot_emit_push_color(uint64_t emit_ptr, float r, float g, float b, float a) {
-    BloodotColor c = { r, g, b, a };
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_COLOR, &c);
-}
-
-void bloodot_emit_push_string(uint64_t emit_ptr, const uint8_t *s, size_t s_len) {
-    GdString gs = gd_str_from_bytes(s, s_len);
-    emit_push_typed(emit_ptr, GDEXTENSION_VARIANT_TYPE_STRING, &gs);
-    gd_str_destroy(&gs);
-}
-
-static bool emit_now(BloodotEmitContext *e) {
-    /* The emitter may have been freed by an earlier handler in the same flush. */
-    GDExtensionObjectPtr obj = g_api.object_get_instance_from_id(e->object_id);
-    if (!obj) return false;
-
-    GDExtensionConstVariantPtr ptrs[BLOODOT_MAX_ARGS + 1];
-    for (uint32_t i = 0; i < e->count; i++) {
-        ptrs[i] = &e->args[i];
+    if (ok && g_frame) {
+        pending_push(g_frame, p); /* sent by bloodot_enter once the state is committed */
+        return 1;
     }
-    if (g_observer) g_observer->emitted(obj, ptrs, e->count);
-
-    GdVariant ret;
-    g_api.variant_new_nil(&ret);
-    GDExtensionCallError err;
-    memset(&err, 0, sizeof(err));
-
-    g_api.object_method_bind_call(
-        g_api.mb_object_emit_signal,
-        obj,
-        ptrs,
-        (GDExtensionInt)e->count,
-        &ret,
-        &err
-    );
-
-    g_api.variant_destroy(&ret);
-    return err.error == GDEXTENSION_CALL_OK;
-}
-
-static void emit_free(BloodotEmitContext *e) {
-    for (uint32_t i = 0; i < e->count; i++) {
-        g_api.variant_destroy(&e->args[i]);
-    }
-    free(e);
-}
-
-void bloodot_emit_finish(uint64_t emit_ptr) {
-    BloodotEmitContext *e = (BloodotEmitContext *)(uintptr_t)emit_ptr;
-    if (!e) return;
-    if (g_frame) {
-        e->finished = true; /* sent by bloodot_enter once the state is committed */
-        return;
-    }
-    emit_now(e);
-    emit_free(e);
+    if (ok) pending_run(p);
+    pending_free(p);
+    return ok ? 1 : 0;
 }

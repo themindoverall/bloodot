@@ -1,0 +1,10 @@
+namespace bloodot
+
+/// A method of a Blood class that a signal can call: `A` is the tuple of its argument types.
+/// `@derive(bloodot.Method)` on `Door.on_pressed` makes `Door.on_pressed_slot()`.
+pub struct Slot<A> { priv method: str }
+
+/// Used by the derive. A wrong name or type is safe: Godot reports it when the signal is sent.
+pub fn Slot.of<A>(method: str) -> Slot<A> { Slot { method: method.clone() } }
+
+pub fn Slot.method<A>(s: Slot<A>) -> str { s.method.clone() }

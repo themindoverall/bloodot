@@ -1,0 +1,410 @@
+/// Godot values as bytes; `csrc/bloodot_value.h` describes the format and is the other end.
+///
+/// Writing is open to every package, because C checks what it is given: a wrong byte makes a wrong
+/// value, never a wrong pointer. Reading is for bytes that came from C, and traps on others.
+namespace bloodot
+
+/// The bytes of one or more values, in order.
+pub struct Blob { pub bytes: std.bytes.Bytes }
+
+pub fn Blob.new() -> Blob { Blob { bytes: std.bytes.Bytes.new() } }
+
+pub fn Blob.of(v: Variant) -> Blob {
+    let b = Blob.new()
+    b.variant(v)
+    b
+}
+
+/// A count, then the values: a signal's arguments, or those of an untyped call.
+pub fn Blob.list(first: [Variant], rest: [Variant]) -> Blob {
+    let b = Blob.new()
+    b.count(first.len() + rest.len())
+    for v in first { b.variant(v) }
+    for v in rest { b.variant(v) }
+    b
+}
+
+pub fn Blob.count(mut b: Blob, n: u64) { b.bytes.push_u32_le(n.to_u32()) }
+
+pub fn Blob.word(mut b: Blob, w: u64) { b.bytes.push_u64_le(w) }
+
+pub fn Blob.text(mut b: Blob, s: str) {
+    b.count(s.len())
+    b.bytes.push_str(s)
+}
+
+priv fn Blob.f32(mut b: Blob, x: f32) { b.bytes.push_u32_le(std.f32.to_bits(x)) }
+
+pub fn Blob.packed_bytes(mut b: Blob, items: [u8]) {
+    b.count(items.len())
+    b.bytes.push_bytes(items)
+}
+
+@overflow(wrap)
+pub fn Blob.packed_i32(mut b: Blob, items: [i32]) {
+    b.count(items.len())
+    for x in items { b.bytes.push_u32_le(x.to_u32()) }
+}
+
+@overflow(wrap)
+pub fn Blob.packed_i64(mut b: Blob, items: [i64]) {
+    b.count(items.len())
+    for x in items { b.word(x.to_u64()) }
+}
+
+pub fn Blob.packed_f32(mut b: Blob, items: [f32]) {
+    b.count(items.len())
+    for x in items { b.f32(x) }
+}
+
+pub fn Blob.packed_f64(mut b: Blob, items: [f64]) {
+    b.count(items.len())
+    for x in items { b.word(std.f64.to_bits(x)) }
+}
+
+pub fn Blob.packed_strs(mut b: Blob, items: [str]) {
+    b.count(items.len())
+    for s in items { b.text(s) }
+}
+
+pub fn Blob.packed_vector2(mut b: Blob, items: [Vector2]) {
+    b.count(items.len())
+    for v in items {
+        b.f32(v.x)
+        b.f32(v.y)
+    }
+}
+
+pub fn Blob.packed_vector3(mut b: Blob, items: [Vector3]) {
+    b.count(items.len())
+    for v in items {
+        b.f32(v.x)
+        b.f32(v.y)
+        b.f32(v.z)
+    }
+}
+
+pub fn Blob.packed_colors(mut b: Blob, items: [Color]) {
+    b.count(items.len())
+    for c in items {
+        b.f32(c.r)
+        b.f32(c.g)
+        b.f32(c.b)
+        b.f32(c.a)
+    }
+}
+
+/// Four numbers for each vector.
+pub fn Blob.packed_vector4(mut b: Blob, items: [f32]) {
+    b.count(items.len() / 4)
+    for i in 0..items.len() / 4 * 4 { b.f32(items[i]) }
+}
+
+pub fn Blob.callable(mut b: Blob, c: Callable) {
+    b.word(c.object)
+    b.text(c.method)
+}
+
+pub fn Blob.signal(mut b: Blob, s: SignalRef) {
+    b.word(s.object)
+    b.text(s.name)
+}
+
+pub fn Blob.dict(mut b: Blob, d: Dict) {
+    b.count(d.entries.len())
+    for e in d.entries {
+        b.variant(e.0)
+        b.variant(e.1)
+    }
+}
+
+/// An Array.
+pub fn Blob.array(mut b: Blob, items: [Variant]) {
+    b.count(items.len())
+    for v in items { b.variant(v) }
+}
+
+/// An Array of a typed list.
+pub fn Blob.array_of<T: GodotType>(mut b: Blob, items: [T]) {
+    b.count(items.len())
+    for v in items { b.variant(GodotType.to_variant(v)) }
+}
+
+priv fn Blob.tag(mut b: Blob, ty: VariantType) { b.bytes.push_byte(ty.to_i32().to_u8()) }
+
+@overflow(wrap)
+pub fn Blob.variant(mut b: Blob, v: Variant) {
+    match v {
+        .Nil => b.tag(.Nil),
+        .Bool { value } => {
+            b.tag(.Bool)
+            b.word(if value { 1u64 } else { 0u64 })
+        },
+        .Int { value } => {
+            b.tag(.Int)
+            b.word(value.to_u64())
+        },
+        .Float { value } => {
+            b.tag(.Float)
+            b.word(std.f64.to_bits(value))
+        },
+        .Str { value } => {
+            b.tag(.String)
+            b.text(value)
+        },
+        .Vector2 { value } => {
+            b.tag(.Vector2)
+            b.f32(value.x)
+            b.f32(value.y)
+        },
+        .Vector3 { value } => {
+            b.tag(.Vector3)
+            b.f32(value.x)
+            b.f32(value.y)
+            b.f32(value.z)
+            b.f32(0.0f32)
+        },
+        .Color { value } => {
+            b.tag(.Color)
+            b.f32(value.r)
+            b.f32(value.g)
+            b.f32(value.b)
+            b.f32(value.a)
+        },
+        .Math { ty, words } => {
+            let n = math_words(ty)
+            if n == 0 { return b.tag(.Nil) }
+            b.tag(ty)
+            for i in 0..n { b.word(words[i]) }
+        },
+        .Object { value } => {
+            b.tag(.Object)
+            b.word(value.id)
+            b.word(value.ptr)
+        },
+        .Callable { value } => {
+            b.tag(.Callable)
+            b.callable(value)
+        },
+        .Signal { value } => {
+            b.tag(.Signal)
+            b.signal(value)
+        },
+        .List { items } => {
+            b.tag(.Array)
+            b.array(items)
+        },
+        .Dict { value } => {
+            b.tag(.Dictionary)
+            b.dict(value)
+        },
+        .PackedBytes { items } => {
+            b.tag(.PackedByteArray)
+            b.packed_bytes(items)
+        },
+        .PackedInt32 { items } => {
+            b.tag(.PackedInt32Array)
+            b.packed_i32(items)
+        },
+        .PackedInt64 { items } => {
+            b.tag(.PackedInt64Array)
+            b.packed_i64(items)
+        },
+        .PackedFloat32 { items } => {
+            b.tag(.PackedFloat32Array)
+            b.packed_f32(items)
+        },
+        .PackedFloat64 { items } => {
+            b.tag(.PackedFloat64Array)
+            b.packed_f64(items)
+        },
+        .PackedStrings { items } => {
+            b.tag(.PackedStringArray)
+            b.packed_strs(items)
+        },
+        .PackedVector2 { items } => {
+            b.tag(.PackedVector2Array)
+            b.packed_vector2(items)
+        },
+        .PackedVector3 { items } => {
+            b.tag(.PackedVector3Array)
+            b.packed_vector3(items)
+        },
+        .PackedColors { items } => {
+            b.tag(.PackedColorArray)
+            b.packed_colors(items)
+        },
+        .PackedVector4 { items } => {
+            b.tag(.PackedVector4Array)
+            b.packed_vector4(items)
+        },
+    }
+}
+
+/// How many 64-bit words a math type takes; 0 for any other type.
+priv fn math_words(ty: VariantType) -> u64 {
+    match ty {
+        .Vector2 | .Vector2i | .Rid => 1,
+        .Rect2 | .Rect2i | .Vector3 | .Vector3i | .Vector4 | .Vector4i | .Plane | .Quaternion | .Color => 2,
+        .Transform2D | .Aabb => 3,
+        .Basis => 5,
+        .Transform3D => 6,
+        .Projection => 8,
+        _ => 0,
+    }
+}
+
+// -------- reading --------
+
+/// Reads values from bytes C wrote.
+pub struct Reader { priv bytes: std.bytes.Bytes, priv at: u64 }
+
+pub fn Reader.new(move bytes: std.bytes.Bytes) -> Reader { Reader { bytes, at: 0u64 } }
+
+priv fn Reader.take(mut r: Reader, n: u64) -> u64 {
+    let from = r.at
+    r.at = from + n
+    from
+}
+
+priv fn Reader.u32(mut r: Reader) -> u32 {
+    let at = r.take(4u64)
+    let b = r.bytes.view_of()
+    b[at].to_u32() | (b[at + 1u64].to_u32() << 8u32) | (b[at + 2u64].to_u32() << 16u32) | (b[at + 3u64].to_u32() << 24u32)
+}
+
+pub fn Reader.count(mut r: Reader) -> u64 { r.u32().to_u64() }
+
+pub fn Reader.word(mut r: Reader) -> u64 {
+    let low = r.u32().to_u64()
+    low | (r.u32().to_u64() << 32u64)
+}
+
+priv fn Reader.f32(mut r: Reader) -> f32 { std.f32.from_bits(r.u32()) }
+
+pub fn Reader.text(mut r: Reader) -> str {
+    let n = r.count()
+    let at = r.take(n)
+    std.text.from_utf8_lossy(r.bytes.view_of()[at..at + n])
+}
+
+pub fn Reader.packed_bytes(mut r: Reader) -> std.bytes.Bytes {
+    let n = r.count()
+    let at = r.take(n)
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(r.bytes.view_of()[at..at + n])
+    out
+}
+
+@overflow(wrap)
+pub fn Reader.packed_i32(mut r: Reader) -> Vec<i32> { [r.u32().to_i32() for _ in 0..r.count()] }
+
+@overflow(wrap)
+pub fn Reader.packed_i64(mut r: Reader) -> Vec<i64> { [r.word().to_i64() for _ in 0..r.count()] }
+
+pub fn Reader.packed_f32(mut r: Reader) -> Vec<f32> { [r.f32() for _ in 0..r.count()] }
+
+pub fn Reader.packed_f64(mut r: Reader) -> Vec<f64> { [std.f64.from_bits(r.word()) for _ in 0..r.count()] }
+
+pub fn Reader.packed_strs(mut r: Reader) -> Vec<str> { [r.text() for _ in 0..r.count()] }
+
+pub fn Reader.packed_vector2(mut r: Reader) -> Vec<Vector2> { [r.vector2() for _ in 0..r.count()] }
+
+pub fn Reader.packed_vector3(mut r: Reader) -> Vec<Vector3> { [r.vector3() for _ in 0..r.count()] }
+
+pub fn Reader.packed_colors(mut r: Reader) -> Vec<Color> { [r.color() for _ in 0..r.count()] }
+
+/// Four numbers for each vector.
+pub fn Reader.packed_vector4(mut r: Reader) -> Vec<f32> { [r.f32() for _ in 0..4 * r.count()] }
+
+priv fn Reader.vector2(mut r: Reader) -> Vector2 {
+    let x = r.f32()
+    Vector2 { x, y: r.f32() }
+}
+
+priv fn Reader.vector3(mut r: Reader) -> Vector3 {
+    let x = r.f32()
+    let y = r.f32()
+    Vector3 { x, y, z: r.f32() }
+}
+
+priv fn Reader.color(mut r: Reader) -> Color {
+    let red = r.f32()
+    let g = r.f32()
+    let b = r.f32()
+    Color { r: red, g, b, a: r.f32() }
+}
+
+pub fn Reader.callable(mut r: Reader) -> Callable {
+    let object = r.word()
+    Callable { object, method: r.text() }
+}
+
+pub fn Reader.signal(mut r: Reader) -> SignalRef {
+    let object = r.word()
+    SignalRef { object, name: r.text() }
+}
+
+pub fn Reader.dict(mut r: Reader) -> Dict {
+    let out = Dict.new()
+    for _ in 0..r.count() {
+        let key = r.variant()
+        out.entries.push((move key, r.variant()))
+    }
+    out
+}
+
+pub fn Reader.array(mut r: Reader) -> Vec<Variant> { [r.variant() for _ in 0..r.count()] }
+
+@overflow(wrap)
+pub fn Reader.variant(mut r: Reader) -> Variant {
+    let at = r.take(1u64)
+    let ty = VariantType.from_i32(r.bytes.view_of()[at].to_i32())
+    match ty {
+        .Nil | .Any => .Nil,
+        .Bool => .Bool { value: r.word() & 255u64 != 0u64 },
+        .Int => .Int { value: r.word().to_i64() },
+        .Float => .Float { value: std.f64.from_bits(r.word()) },
+        .String | .StringName | .NodePath => .Str { value: r.text() },
+        .Vector2 => .Vector2 { value: r.vector2() },
+        .Vector3 => {
+            let value = r.vector3()
+            let _ = r.u32()
+            .Vector3 { value }
+        },
+        .Color => .Color { value: r.color() },
+        .Object => {
+            let id = r.word()
+            let ptr = r.word()
+            if id == 0u64 { return .Nil }
+            .Object { value: ObjectRef { id, ptr, class: "" } }
+        },
+        .Callable => .Callable { value: r.callable() },
+        .Signal => .Signal { value: r.signal() },
+        .Dictionary => .Dict { value: r.dict() },
+        .Array => .List { items: r.array() },
+        .PackedByteArray => .PackedBytes { items: r.packed_bytes().into_vec() },
+        .PackedInt32Array => .PackedInt32 { items: r.packed_i32() },
+        .PackedInt64Array => .PackedInt64 { items: r.packed_i64() },
+        .PackedFloat32Array => .PackedFloat32 { items: r.packed_f32() },
+        .PackedFloat64Array => .PackedFloat64 { items: r.packed_f64() },
+        .PackedStringArray => .PackedStrings { items: r.packed_strs() },
+        .PackedVector2Array => .PackedVector2 { items: r.packed_vector2() },
+        .PackedVector3Array => .PackedVector3 { items: r.packed_vector3() },
+        .PackedColorArray => .PackedColors { items: r.packed_colors() },
+        .PackedVector4Array => .PackedVector4 { items: r.packed_vector4() },
+        _ => {
+            let words: [u64; 8] = [0u64; 8]
+            for i in 0..math_words(ty) { words[i] = r.word() }
+            .Math { ty, words }
+        },
+    }
+}
+
+/// Copies out what the last call into C wrote for this thread.
+pub fn take_reply(len: u64) -> std.bytes.Bytes needs { Raw } {
+    let buf = std.bytes.Bytes.zeroed(len)
+    let bytes = buf.slice_mut(0u64, len)
+    Raw.take(mut bytes)
+    buf
+}

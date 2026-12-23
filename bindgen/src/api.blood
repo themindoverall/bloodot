@@ -31,8 +31,11 @@ pub struct Class {
     pub enums: Vec<Enum> = []
     pub constants: Vec<Value> = []
     pub methods: Vec<Method> = []
-    pub signals: Vec<Named> = []
+    pub signals: Vec<Signal> = []
 }
+
+@derive(std.Json)
+pub struct Signal { pub name: str, pub arguments: Vec<Arg> = [], pub description: str = "" }
 
 @derive(std.Json)
 pub struct Enum { pub name: str, pub is_bitfield: bool = false, pub values: Vec<Value> }

@@ -1,0 +1,165 @@
+/// Connects engine and script signals, calls GDScript and takes objects, for
+/// `testbed/godot/verify_wires.gd`.
+namespace fixtures.wires
+
+@derive(bloodot.Signals)
+pub enum Signals {
+    Met { who: gd.Node2D, tags: Vec<str>, info: bloodot.Dict, extra: bloodot.Variant }
+}
+
+@derive(bloodot.Class)
+@bloodot.Class(name: "BloodWires", base: "Node2D")
+pub struct Wires {
+    @bloodot.Class(export)
+    pub target: Option<gd.Node2D> = .None
+    pub log: Vec<str> = []
+}
+
+@derive(bloodot.Method)
+pub fn Wires.get_log(s: Wires) -> Vec<str> { s.log.clone() }
+
+@derive(bloodot.Method)
+pub fn Wires.clear(mut s: Wires) { s.log.clear() }
+
+// -------- signals --------
+
+@derive(bloodot.Method)
+pub fn Wires.wire(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, script: gd.Node2D) needs { bloodot.Scene, gd.Godot } {
+    let node = me.node()
+    node.as_canvas_item().signal_visibility_changed().connect(node, Wires.on_visibility_slot())
+    node.as_node().signal_child_entered_tree().connect(node, Wires.on_child_slot())
+    let custom: gd.Signal<(i64, str)> = gd.signal(script, "custom")
+    custom.connect(node, Wires.on_custom_slot(), gd.Object.ConnectFlags.ONE_SHOT)
+    s.log.push("connected ${custom.is_connected(node, Wires.on_custom_slot())}")
+}
+
+@derive(bloodot.Method)
+pub fn Wires.unwire(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    me.node().as_canvas_item().signal_visibility_changed().disconnect(me.node(), Wires.on_visibility_slot())
+}
+
+@derive(bloodot.Method)
+pub fn Wires.on_visibility(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    s.log.push("visible ${me.node().as_canvas_item().is_visible()}")
+}
+
+@derive(bloodot.Method)
+pub fn Wires.on_child(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, child: gd.Node) needs { bloodot.Scene, gd.Godot } {
+    s.log.push("child ${child.get_name()}")
+}
+
+@derive(bloodot.Method)
+pub fn Wires.on_custom(mut s: Wires, n: i64, note: str) { s.log.push("custom $n $note") }
+
+@derive(bloodot.Method)
+pub fn Wires.meet(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, who: gd.Node2D) needs { bloodot.Scene, gd.Godot } {
+    let info = bloodot.Dict.new()
+    info.set("hp", 5i64)
+    me.emit(.Met { who, tags: ["a", "b"], info, extra: bloodot.variant(who.get_position()) })
+}
+
+// -------- calls into GDScript --------
+
+@derive(bloodot.Method)
+pub fn Wires.ask(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, script: gd.Node2D) -> i64 needs { bloodot.Scene, gd.Godot } {
+    let o = script.as_object()
+    o.set("armor", bloodot.variant(3i64))
+    let left = o.call("hit", [bloodot.variant(10i64), bloodot.variant(me.node())]).to<i64>() ?? -1
+    s.log.push("armor ${o.get("armor").to<i64>() ?? -1}")
+    left
+}
+
+@derive(bloodot.Method)
+pub fn Wires.ask_nobody(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, script: gd.Node2D) needs { bloodot.Scene, gd.Godot } {
+    let _ = script.as_object().call("no_such_method")
+}
+
+/// The script calls `clear`, `note` and `get_log` on this node while it runs this.
+@derive(bloodot.Method)
+pub fn Wires.call_back(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, script: gd.Node2D) needs { bloodot.Scene, gd.Godot } {
+    s.log.push("before")
+    let _ = script.as_object().call("call_back", [bloodot.variant(me.node())])
+    s.log.push("after")
+}
+
+@derive(bloodot.Method)
+pub fn Wires.note(mut s: Wires, text: str) { s.log.push(text.clone()) }
+
+/// Hides itself, which sends `visibility_changed` to this same node.
+@derive(bloodot.Method)
+pub fn Wires.vanish(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    me.node().as_canvas_item().hide()
+    s.log.push("vanished")
+}
+
+/// Asks a script to call `note` here, then loses this call's state.
+@derive(bloodot.Method)
+pub fn Wires.call_back_then_trap(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, script: gd.Node2D) needs { bloodot.Scene, gd.Godot } {
+    let _ = script.as_object().call("call_back", [bloodot.variant(me.node())])
+    let _ = s.log[99].len()
+}
+
+/// Has a script free this node during a hook. In a method call Godot would refuse.
+pub fn Wires.input(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, event: gd.InputEvent) needs { bloodot.Scene, gd.Godot } {
+    let .Some(script) = s.target else { return }
+    let _ = script.as_object().call("end", [bloodot.variant(me.node())])
+    s.log.push("ended")
+}
+
+pub fn Wires.exit_tree(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } { s.log.push("left") }
+
+@derive(bloodot.Method)
+pub fn Wires.leave(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    let node = me.node().as_node()
+    if node.get_parent() is .Some(p) { p.remove_child(node) }
+    s.log.push("leaving")
+}
+
+// -------- arguments and results of every kind --------
+
+@derive(bloodot.Method)
+pub fn Wires.describe(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, who: Option<gd.Sprite2D>) -> str needs { bloodot.Scene, gd.Godot } {
+    match who { .Some(w) => w.as_node().get_name(), .None => "nobody" }
+}
+
+@derive(bloodot.Method)
+pub fn Wires.names(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, nodes: Vec<gd.Node2D>) -> Vec<str> needs { bloodot.Scene, gd.Godot } {
+    [n.as_node().get_name() for n in nodes]
+}
+
+@derive(bloodot.Method)
+pub fn Wires.echo(s: Wires, v: bloodot.Variant) -> bloodot.Variant { v.clone() }
+
+@derive(bloodot.Method)
+pub fn Wires.maybe(s: Wires, n: Option<i64>) -> Option<i64> {
+    match n { .Some(x) => .Some(x + 1), .None => .None }
+}
+
+@derive(bloodot.Method)
+pub fn Wires.sum(s: Wires, xs: Vec<f64>) -> f64 {
+    let total = 0.0
+    for x in xs { total = total + x }
+    total
+}
+
+@derive(bloodot.Method)
+pub fn Wires.area(s: Wires, r: gd.Rect2) -> gd.Rect2 { gd.Rect2 { position: r.position, size: bloodot.Vector2.scale(r.size, 2.0f32) } }
+
+@derive(bloodot.Method)
+pub fn Wires.first_child(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>) -> Option<gd.Node> needs { bloodot.Scene, gd.Godot } {
+    let children = me.node().as_node().get_children()
+    if children.len() == 0 { .None } else { .Some(children[0]) }
+}
+
+/// Finds an object inside a value nothing has checked, and keeps a `RefCounted` one for itself.
+@derive(bloodot.Method)
+pub fn Wires.count_refs(mut s: Wires, me: bloodot.Me<gd.Node2D, Signals>, info: bloodot.Dict) -> i64 needs { bloodot.Scene, gd.Godot } {
+    let .Some(o) = gd.object(info.get("res") ?? bloodot.Variant.Nil) else { return -1 }
+    let wrong: Option<gd.Node2D> = gd.cast(o)
+    if wrong is .Some(_) { return -2 }
+    let .Some(res) = gd.cast<gd.Resource, gd.Object>(o) else { return -3 }
+    let mine = gd.hold(res)
+    let n = mine.get().as_ref_counted().get_reference_count()
+    mine.release()
+    n
+}

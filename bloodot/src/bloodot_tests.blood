@@ -46,6 +46,46 @@ test "GodotVersion formatting" {
     assert v.to_str() == "4.8.0"
 }
 
+test "every kind of value survives being written and read" {
+    let dict = Dict.new()
+    dict.set("hp", 3i64)
+    dict.set("hp", 4i64)
+    let words: [u64; 8] = [7u64, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("raw")
+    let all: Vec<Variant> = [
+        .Nil, variant(true), variant(-5i64), variant(1.5f64), variant("héllo"),
+        variant(Vector2.new(1.0f32, -2.0f32)), variant(Vector3.new(1.0f32, 2.0f32, 3.0f32)), variant(Color.white()),
+        variant(Vector2i { x: -1i32, y: 7i32 }), .Math { ty: .Rect2, words }, .Object { value: ObjectRef.new(9u64) },
+        variant(Callable { object: 4u64, method: "go" }), variant(SignalRef { object: 4u64, name: "went" }),
+        variant<Vec<i64>>([1, 2, 3]), variant(dict), variant(bytes),
+        .PackedInt32 { items: [-1i32, 2i32] }, .PackedInt64 { items: [-1] }, .PackedFloat32 { items: [0.5f32] },
+        .PackedFloat64 { items: [0.25] }, .PackedStrings { items: ["a", ""] }, .PackedVector2 { items: [Vector2.new(3.0f32, 4.0f32)] },
+        .PackedVector3 { items: [Vector3.new(3.0f32, 4.0f32, 5.0f32)] }, .PackedColors { items: [Color.white()] },
+        .PackedVector4 { items: [1.0f32, 2.0f32, 3.0f32, 4.0f32] },
+    ]
+    let whole: Variant = .List { items: all.clone() }
+    let blob = Blob.of(whole)
+    let r = Reader.new(move blob.bytes)
+    let back = r.variant()
+    assert back.type_name() == "Array"
+    let items = back.items() ?? []
+    assert items.len() == all.len()
+    for i in 0..all.len() { assert items[i] == all[i] }
+    assert (dict.get("hp") ?? Variant.Nil).to<i64>() == .Some(4)
+    assert dict.get("mp") is .None
+}
+
+test "lists and optional values convert item by item" {
+    assert variant<Vec<i64>>([1, 2]).to<Vec<f64>>() == .Some([1.0, 2.0])
+    assert variant<Vec<str>>(["a"]).to<Vec<i64>>() is .None
+    assert Variant.Nil.to<Option<i64>>() == .Some(.None)
+    assert variant(3i64).to<Option<i64>>() == .Some(.Some(3))
+    assert Variant.Nil.to<i64>() is .None
+    let p = param<Option<Vec<str>>>("names")
+    assert p.ty == .Array && p.optional && p.class == ""
+}
+
 test "numbers convert between Godot int and float, other mismatches do not" {
     let whole: Option<f32> = GodotType.from_variant(Variant.Int { value: 3 })
     assert whole == Option.Some(3.0f32)
@@ -75,8 +115,8 @@ test "a derived class exposes only exported fields" {
     let s = Sample.initial()
     let props = Sample.props()
     assert props.len() == 2
-    assert props[0].name == "hp" && props[0].ty == .Int && props[0].hint == "range:0,10"
-    assert props[1].name == "title" && props[1].ty == .String
+    assert props[0].value.name == "hp" && props[0].value.ty == .Int && props[0].hint == "range:0,10"
+    assert props[1].value.name == "title" && props[1].value.ty == .String
 
     assert Sample.set_prop(mut s, 1, Variant.Str { value: "mage" })
     assert s.title == "mage"

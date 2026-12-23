@@ -79,7 +79,7 @@ priv fn enter_0(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: 
     if slot < bloodot.glue.SLOT_METHOD {
         bloodot.glue.finish_hook(hook_0(slot, handle, me, delta), "fixtures.hub.Hub")
     } else {
-        bloodot.glue.finish_call(ctx, call_0(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.hub.Hub")
+        bloodot.glue.finish_call(ctx, call_0(slot, handle, me, ctx.args()), "fixtures.hub.Hub")
     }
 }
 
@@ -128,7 +128,7 @@ priv fn enter_1(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: 
     if slot < bloodot.glue.SLOT_METHOD {
         bloodot.glue.finish_hook(hook_1(slot, handle, me, delta), "fixtures.probe.Probe")
     } else {
-        bloodot.glue.finish_call(ctx, call_1(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.probe.Probe")
+        bloodot.glue.finish_call(ctx, call_1(slot, handle, me, ctx.args()), "fixtures.probe.Probe")
     }
 }
 
@@ -164,7 +164,7 @@ priv fn enter_2(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: 
     if slot < bloodot.glue.SLOT_METHOD {
         bloodot.glue.finish_hook(hook_2(slot, handle, me, delta), "fixtures.ticker.Ticker")
     } else {
-        bloodot.glue.finish_call(ctx, call_2(slot, handle, me, bloodot.glue.args(ctx)), "fixtures.ticker.Ticker")
+        bloodot.glue.finish_call(ctx, call_2(slot, handle, me, ctx.args()), "fixtures.ticker.Ticker")
     }
 }
 
