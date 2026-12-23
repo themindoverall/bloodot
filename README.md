@@ -184,3 +184,7 @@ let ticks = bloodot_client.with_game(bloodot_client.Launch { project: "path/to/g
 ```
 
 To let tests and `dev` read and restore a class's private state, derive `std.Json` too: `@derive(bloodot.Class, std.Json)`. [ADR-015](docs/decisions/20261222-015-bloodot-bridge.md) has the protocol, the security rules and the limits.
+
+## License
+
+[MIT](LICENSE). `bloodot/csrc/gdextension_interface.h` is from Godot Engine, also MIT, and keeps its own notice.
