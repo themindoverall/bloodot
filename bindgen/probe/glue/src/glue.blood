@@ -28,14 +28,24 @@ priv fn call(slot: u32, node: gd.Node2D) -> str needs { gd.Godot } {
             "survived"
         },
         18u32 => gd_game.timing(node),
-        _ => gd_game.after_a_trap(node),
+        19u32 => gd_game.after_a_trap(node),
+        20u32 => {
+            gd_game.plain_after_free(node)
+            "survived"
+        },
+        21u32 => "${gd_game.plain_read_after_free(node)}",
+        _ => recorded(node),
     }
+}
+
+priv fn recorded(node: gd.Node2D) -> str needs { gd.Godot } {
+    provide { gd_game.Recorded } { gd_game.recorded(node) }
 }
 
 priv fn register() needs { bloodot.Raw } {
     let methods = [
         bloodot.MethodSpec { name: name.clone(), params: [], returns: bloodot.param<str>(""), get: "", set: "" }
-        for name in ["run", "use_after_free", "timing", "after_a_trap"]
+        for name in ["run", "use_after_free", "timing", "after_a_trap", "plain_after_free", "plain_read_after_free", "recorded"]
     ]
     bloodot.glue.register(
         0u32, bloodot.ClassSpec { name: "GdProbe", base: "Node2D" }, [], [], methods, [],

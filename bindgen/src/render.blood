@@ -344,7 +344,21 @@ priv fn push_words(mut words: Vec<str>, ty: Ty, p: str) {
     }
 }
 
-/// The result type and the `runtime/engine.blood` helper that returns it.
+/// Whether a value travels as plain words and names no object, so that `plain_x` can carry it.
+priv fn is_plain(ty: Ty) -> bool {
+    match ty {
+        .Void | .Bool | .Int | .Uint | .Float | .Enum { .. } | .Pod { .. } => true,
+        .Text { .. } | .Object { .. } | .Value { .. } | .Missing { .. } => false,
+    }
+}
+
+/// The helper for a plain call, from the one `result` names.
+priv fn plain_helper(ty: Ty, helper: str) -> str {
+    let size = if ty is .Pod { words, .. } { if words <= 2u64 { "${words}" } else { "" } } else { "" }
+    "plain_${helper[5u64..helper.len()]}${size}"
+}
+
+/// The result type and the `bloodot/gd/engine.blood` helper that returns it.
 priv fn result(ty: Ty) -> (str, str) {
     match ty {
         .Void | .Missing { .. } => ("", "call_void"),
@@ -386,8 +400,10 @@ priv fn method(
     let texts: Vec<str> = []
     let blobs: Vec<str> = []
     let sig = ""
+    let plain = is_plain(returns)
     for a in m.arguments {
         let ty = type_of(api, g, a.ty, a.meta)
+        plain = plain && is_plain(ty)
         note_missing(mut missing, ty)
         let p = bloodot_bindgen.names.ident(a.name)
         push_words(mut words, ty, p)
@@ -430,11 +446,12 @@ priv fn method(
     }
     let op = if m.is_static { "M" } else { "m" }
     let spec = "${op} ${c.name} ${m.name} ${m.hash} ${sig}>${letter(returns)}"
-    let sent = "${id}u32, \"${spec}\", ${obj}, [${std.text.join(words, ", ")}], [${std.text.join(texts, ", ")}]"
+    let start = "${id}u32, \"${spec}\", ${obj}, [${std.text.join(words, ", ")}]"
+    let sent = "${start}, [${std.text.join(texts, ", ")}]"
     let all = if m.is_static { std.text.join(list, ", ") } else if list.len() == 0u64 { "this: ${c.name}" } else { "this: ${c.name}, ${std.text.join(list, ", ")}" }
     out.push_str("${head}(${all})${arrow} needs { Godot } {")
     if blobs.len() == 0u64 && !(returns is .Value { .. }) {
-        let call = "${helper}(${sent})"
+        let call = if plain { "${plain_helper(returns, helper)}(${start})" } else { "${helper}(${sent})" }
         if returns is .Enum { name } { call = "${name}.from_raw(${call})" }
         out.push_str(" ${call} }\n")
         return

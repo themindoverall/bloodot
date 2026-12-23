@@ -251,6 +251,57 @@ pub fn use_after_free(node: gd.Node2D) needs { gd.Godot } {
     node.as_node().set_name("unreachable")
 }
 
+/// The same for a method with plain arguments, which takes the short path.
+pub fn plain_after_free(node: gd.Node2D) needs { gd.Godot } {
+    let child = gd.Node2D.new()
+    let handle = child.get()
+    child.free()
+    node.set_rotation(0.25)
+    handle.set_rotation(1.0)
+    node.set_rotation(0.75)
+}
+
+/// The same for a method that returns a plain value.
+pub fn plain_read_after_free(node: gd.Node2D) -> f64 needs { gd.Godot } {
+    let child = gd.Node2D.new()
+    let handle = child.get()
+    child.free()
+    node.set_rotation(0.25)
+    handle.as_canvas_item().get_transform().x.x.to_f64()
+}
+
+/// What a game writes to see every engine call: it forwards all four operations.
+pub layer Recorded: gd.Godot needs { gd.Godot } {
+    fn word(c: gd.PlainCall) -> u64 {
+        assert c.describe().len() > 0u64
+        gd.Godot.word(c)
+    }
+    fn pair(c: gd.PlainCall) -> [u64; 2] {
+        assert c.describe().len() > 0u64
+        gd.Godot.pair(c)
+    }
+    fn words(c: gd.PlainCall) -> [u64; 8] {
+        assert c.describe().len() > 0u64
+        gd.Godot.words(c)
+    }
+    fn call(c: gd.Call) -> gd.Reply {
+        assert c.describe().len() > 0u64
+        gd.Godot.call(c)
+    }
+}
+
+/// Plain and general calls through [[Recorded]].
+pub fn recorded(node: gd.Node2D) -> str needs { gd.Godot } {
+    node.set_transform(node.as_canvas_item().get_transform())
+    node.set_rotation(0.5)
+    let spatial = gd.Node3D.new().add_to(node.as_node())
+    let at = bloodot.Vector3.new(1.0f32, 2.0f32, 3.0f32)
+    spatial.set_position(at)
+    assert spatial.get_position() == at
+    node.as_node().set_name("Recorded")
+    if std.f64.abs(node.get_rotation() - 0.5) < 0.0001 { node.as_node().get_name() } else { "wrong rotation" }
+}
+
 /// A call without text arguments, made after another node's call with one was refused.
 pub fn after_a_trap(node: gd.Node2D) -> str needs { gd.Godot } {
     node.rotate(0.5)

@@ -18,6 +18,8 @@ typedef struct {
     char text_kinds[MAX_ARGS + 1];
     uint8_t arg_count, text_count, value_count, arg_words;
     int32_t ret_value; /* the bloodot_value_type of `ret` */
+    bool plain; /* bloodot_ptrcall_plain can make this call */
+    uint8_t ret_words, offsets[MAX_ARGS]; /* for plain calls: where each argument starts */
     char cls[NAME], method[NAME];
     GDExtensionMethodBindPtr bind;
 } Entry;
@@ -116,6 +118,8 @@ static const char *word(const char *s, char *out, size_t cap) {
 
 static bool is_method(char op) { return op == 'm' || op == 'M' || op == 'x'; }
 
+static bool is_words(char kind) { return kind >= '1' && kind <= '8'; }
+
 static bool is_text(char kind) { return kind == 's' || kind == 'n' || kind == 'p'; }
 
 static bool parse(const uint8_t *spec, size_t len, Entry *e) {
@@ -132,20 +136,32 @@ static bool parse(const uint8_t *spec, size_t len, Entry *e) {
     s = word(s, hash, sizeof(hash));
     word(s, sig, sizeof(sig));
     const char *p = sig;
+    e->plain = e->op != 'x';
     for (; *p && *p != '>'; p++) {
         if (e->arg_count == MAX_ARGS) return false;
+        if (!is_words(*p)) e->plain = false;
+        e->offsets[e->arg_count] = e->arg_words;
         e->args[e->arg_count++] = *p;
         if (is_text(*p)) e->text_kinds[e->text_count++] = *p;
         else if (*p == 'O') e->arg_words += 2;
-        else if (*p >= '1' && *p <= '8') e->arg_words += (uint8_t)(*p - '0');
+        else if (is_words(*p)) e->arg_words += (uint8_t)(*p - '0');
         else if (bloodot_value_type(*p) >= 0) e->value_count++;
         else return false;
     }
     if (*p != '>') return false;
     e->ret = p[1];
     e->ret_value = bloodot_value_type(e->ret);
+    if (is_words(e->ret)) e->ret_words = (uint8_t)(e->ret - '0');
+    else if (e->ret != 'v') e->plain = false;
     e->bind = find_bind(e->cls, e->method, strtoll(hash, NULL, 10));
     return true;
+}
+
+/* The operation behind `id`, if it was used before. */
+static inline Entry *known(uint32_t id) {
+    if (id >= PAGES * PAGE) return NULL;
+    Page *page = atomic_load_explicit(&g_pages[id / PAGE], memory_order_acquire);
+    return page ? atomic_load_explicit(&page->at[id % PAGE], memory_order_acquire) : NULL;
 }
 
 /* The operation behind `id`, looked up on first use. */
@@ -269,7 +285,7 @@ static uint8_t call_method(
             args += 2;
         } else if (is_text(kind)) {
             ptrs[done] = &texts[text++];
-        } else if (kind >= '1' && kind <= '8') {
+        } else if (is_words(kind)) {
             ptrs[done] = args;
             args += kind - '0';
         } else {
@@ -365,6 +381,26 @@ static uint8_t call_variadic(const Entry *e, GDExtensionObjectPtr obj, BloodotRe
     free(ptrs);
     free(values);
     return status;
+}
+
+uint8_t bloodot_ptrcall_plain(
+    uint32_t id, const uint8_t *spec, size_t spec_len,
+    uint64_t obj_id, uint64_t obj_ptr,
+    const uint64_t *args, size_t args_len,
+    uint64_t *ret, size_t ret_len
+) {
+    Entry *e = known(id);
+    if (!e && !(e = lookup(id, spec, spec_len))) return BLOODOT_CALL_FAILED;
+    if (!e->plain || args_len != e->arg_words || ret_len < e->ret_words) {
+        return fail("bloodot_bad_spec", e, "not a plain call, or wrong argument count");
+    }
+    GDExtensionObjectPtr obj = NULL;
+    if (e->op == 'm' && !(obj = live(obj_id, obj_ptr))) return fail("dead_object", e, "the object was already freed");
+    if (t_text_count) drop_texts();
+    GDExtensionConstTypePtr ptrs[MAX_ARGS];
+    for (uint32_t i = 0; i < e->arg_count; i++) ptrs[i] = args + e->offsets[i];
+    api.ptrcall(e->bind, obj, ptrs, e->ret_words ? ret : NULL);
+    return BLOODOT_CALL_OK;
 }
 
 static GDExtensionObjectPtr construct(const Entry *e) {

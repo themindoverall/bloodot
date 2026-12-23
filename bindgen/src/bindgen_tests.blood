@@ -45,6 +45,12 @@ priv const SAMPLE: str = """
          {"name": "done", "type": "Callable", "default_value": "Callable()"}]},
       {"name": "call", "is_vararg": true, "is_static": false, "is_virtual": false, "hash": 11,
        "return_value": {"type": "Variant"}, "arguments": [{"name": "method", "type": "StringName"}]},
+      {"name": "mix", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 12,
+       "return_value": {"type": "Transform3D"}, "arguments": [{"name": "by", "type": "Vector3"}, {"name": "on", "type": "bool"}]},
+      {"name": "size", "is_vararg": false, "is_static": true, "is_virtual": false, "hash": 13, "return_value": {"type": "Vector2"}},
+      {"name": "up", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 16, "return_value": {"type": "Vector3"}},
+      {"name": "clear", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 14},
+      {"name": "attach", "is_vararg": false, "is_static": false, "is_virtual": false, "hash": 15, "arguments": [{"name": "to", "type": "Base"}]},
       {"name": "_draw", "is_vararg": false, "is_static": false, "is_virtual": true}
     ]}
   ]
@@ -68,11 +74,17 @@ test "a class renders its methods, and what it cannot render is counted" {
     assert sky.contains("    blob_.packed_vector2(points)\n    blob_.callable(done)\n    refs_of(run_blob(")
     assert sky.contains("\"m Sky fill 10 x11nC>A\"")
     assert sky.contains("pub fn Sky.call(this: Sky, method: str, args: Vec<bloodot.Variant> = []) -> bloodot.Variant")
+    // Only words go in and out: the short path. One object or text puts a method on the general one.
+    assert sky.contains("{ plain_pod(") && sky.contains("\"m Sky mix 12 21>6\", this.o, [by.word(0u64), by.word(1u64), w_bool(on)]) }")
+    assert sky.contains("{ plain_pod1(") && sky.contains("\"M Sky size 13 >1\", no_obj(), []) }")
+    assert sky.contains("{ plain_pod2(") && sky.contains("\"m Sky up 16 >2\", this.o, []) }")
+    assert sky.contains("{ plain_void(") && sky.contains("\"m Sky clear 14 >v\", this.o, []) }")
+    assert sky.contains("\"m Sky attach 15 O>v\", this.o, [w_id(to), w_ptr(to)], []) }")
     assert files[1].text.contains("pub fn Base.signal_hit(this: Base) -> Signal<(Base,)> { signal_at(this.o, \"hit\") }")
     assert files[1].text.contains("pub fn Base.signal_died(this: Base) -> Signal<()>")
     assert files[0].text.contains("pub const Error.ErrOld: Error = .Ok")
 
-    assert coverage.methods == 5u64 && coverage.generated == 4u64 && coverage.signals == 2u64 && coverage.defaults == 4u64
+    assert coverage.methods == 10u64 && coverage.generated == 9u64 && coverage.signals == 2u64 && coverage.defaults == 4u64
     assert coverage.virtual_methods == 1u64
     assert coverage.missing_total == 1u64 && coverage.missing[0].method == "Sky.watch"
     assert coverage.missing_by_type[0].methods == 1u64

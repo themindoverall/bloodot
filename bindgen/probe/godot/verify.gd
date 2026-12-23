@@ -40,9 +40,19 @@ func run() -> void:
 	expect(probe.name.begins_with("Probe") and probe.name != &"unreachable", "nothing after the trap ran")
 	expect(Performance.get_monitor(Performance.OBJECT_COUNT) == before, "no object leaked")
 
+	# A trap disables its node, so each of these needs its own.
+	var plain: Node2D = ClassDB.instantiate("GdProbe")
+	root.add_child(plain)
+	expect(plain.call("plain_after_free") == null and is_equal_approx(plain.rotation, 0.25), "a plain call on a dead handle traps too")
+	var reader: Node2D = ClassDB.instantiate("GdProbe")
+	root.add_child(reader)
+	expect(reader.call("plain_read_after_free") == null and is_equal_approx(reader.rotation, 0.25), "and so does a plain read")
+
 	var healthy: Node2D = ClassDB.instantiate("GdProbe")
 	root.add_child(healthy)
 	expect(healthy.call("after_a_trap") == "still works", "a refused call does not break the next node's call")
+
+	expect(healthy.call("recorded") == "Recorded", "a layer that records calls sees both paths")
 
 	print("GD TESTS PASSED" if failures == 0 else "GD TESTS FAILED: %d" % failures)
 	quit(0 if failures == 0 else 1)

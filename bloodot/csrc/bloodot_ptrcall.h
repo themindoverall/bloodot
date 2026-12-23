@@ -41,6 +41,15 @@ uint8_t bloodot_ptrcall(
     const uint8_t *blob, size_t blob_len,
     uint64_t *ret, size_t ret_len);
 
+/* A method call whose spec has only word arguments, and words or nothing as its result. Godot reads
+ * `args` and writes `ret` in place, so `ret` must be zeroed and hold the whole result. It may be
+ * mixed freely with bloodot_ptrcall: both share one table. */
+uint8_t bloodot_ptrcall_plain(
+    uint32_t id, const uint8_t *spec, size_t spec_len,
+    uint64_t obj_id, uint64_t obj_ptr,
+    const uint64_t *args, size_t args_len,
+    uint64_t *ret, size_t ret_len);
+
 /* The instance id of a live object pointer, 0 for null. */
 uint64_t bloodot_ptrcall_object_id(uint64_t obj_ptr);
 

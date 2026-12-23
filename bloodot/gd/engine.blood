@@ -1,12 +1,19 @@
-/// The hand-written half of `gd`: the sealed call path that every generated method uses.
+/// The hand-written half of `gd`: the sealed call paths that the generated methods use.
 ///
 /// Game code may name [[Godot]] in `needs`, but the only thing it can do with it is run a
-/// [[Call]], and only this package can build one. `priv` fields refuse construction from other
+/// [[Call]] or a [[PlainCall]], and only this package can build one. `priv` fields refuse construction from other
 /// packages but not reads, so nothing here trusts a value merely because it was copied out.
 namespace gd
 
-/// The engine, as game code sees it.
+/// The engine, as game code sees it. A layer that records calls forwards all four operations.
 pub service Godot {
+    /// A call whose result is one word or nothing (then 0).
+    fn word(c: PlainCall) -> u64
+    /// A call whose result is a math value of two words, such as a `Vector3`.
+    fn pair(c: PlainCall) -> [u64; 2]
+    /// A call whose result is a larger math value, in the first words.
+    fn words(c: PlainCall) -> [u64; 8]
+    /// Every other call.
     fn call(c: Call) -> Reply
 }
 
@@ -29,6 +36,15 @@ pub struct Call {
     priv blob: view [u8]
 }
 
+/// A typed engine call with nothing but numbers, enums, math values and RIDs in its arguments and
+/// result. Most methods are like this, and skip the work that text, objects and lists need.
+pub struct PlainCall {
+    priv id: u32
+    priv spec: view str
+    priv obj: Obj
+    priv args: view [u64]
+}
+
 /// The result of the call with the same id.
 pub struct Reply {
     priv id: u32
@@ -40,8 +56,29 @@ pub struct Reply {
 /// What is being called, such as `m Node2D get_position 3341600327 >1`. For recording layers.
 pub fn Call.describe(c: Call) -> str { c.spec.to_owned() }
 
+/// The same for a plain call.
+pub fn PlainCall.describe(c: PlainCall) -> str { c.spec.to_owned() }
+
 /// Sends calls to Godot. Glue provides it.
 pub layer LiveGodot: Godot needs { bloodot.Ptrcall } {
+    fn word(c: PlainCall) -> u64 {
+        let ret: [u64; 1] = [0u64; 1]
+        if bloodot.Ptrcall.plain(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, mut ret) == 0u8 { stop() }
+        ret[0]
+    }
+
+    fn pair(c: PlainCall) -> [u64; 2] {
+        let ret: [u64; 2] = [0u64; 2]
+        if bloodot.Ptrcall.plain(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, mut ret) == 0u8 { stop() }
+        ret
+    }
+
+    fn words(c: PlainCall) -> [u64; 8] {
+        let ret: [u64; 8] = [0u64; 8]
+        if bloodot.Ptrcall.plain(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, mut ret) == 0u8 { stop() }
+        ret
+    }
+
     fn call(c: Call) -> Reply {
         send_texts(c.id, c.spec, c.texts)
         let words: [u64; 8] = [0u64; 8]
@@ -221,7 +258,46 @@ priv fn keep<T: Class>(obj: Obj) -> Ref<T> needs { Godot } {
     Ref { h: typed(obj) }
 }
 
-// The short forms, for the calls that need no bytes. Most methods are one of these.
+// Plain calls, which most methods are. Their results hold no object, so an answer from a game's own
+// layer can be wrong but not dangerous, and needs no id to compare.
+
+priv fn plain_void(id: u32, spec: view str, obj: Obj, args: [u64]) needs { Godot } {
+    let _ = Godot.word(PlainCall { id, spec, obj, args })
+}
+
+priv fn plain_u64(id: u32, spec: view str, obj: Obj, args: [u64]) -> u64 needs { Godot } {
+    Godot.word(PlainCall { id, spec, obj, args })
+}
+
+priv fn plain_i64(id: u32, spec: view str, obj: Obj, args: [u64]) -> i64 needs { Godot } {
+    from_u64(Godot.word(PlainCall { id, spec, obj, args }))
+}
+
+priv fn plain_f64(id: u32, spec: view str, obj: Obj, args: [u64]) -> f64 needs { Godot } {
+    std.f64.from_bits(Godot.word(PlainCall { id, spec, obj, args }))
+}
+
+/// Godot writes a bool result as one byte.
+priv fn plain_bool(id: u32, spec: view str, obj: Obj, args: [u64]) -> bool needs { Godot } {
+    Godot.word(PlainCall { id, spec, obj, args }) & 255u64 != 0u64
+}
+
+/// A math value of one word.
+priv fn plain_pod1<T: Pod>(id: u32, spec: view str, obj: Obj, args: [u64]) -> T needs { Godot } {
+    let ret: [u64; 1] = [Godot.word(PlainCall { id, spec, obj, args })]
+    Pod.from_words(ret)
+}
+
+/// A math value of two words. Its own case because these are the most common reads in 3D.
+priv fn plain_pod2<T: Pod>(id: u32, spec: view str, obj: Obj, args: [u64]) -> T needs { Godot } {
+    Pod.from_words(Godot.pair(PlainCall { id, spec, obj, args }))
+}
+
+priv fn plain_pod<T: Pod>(id: u32, spec: view str, obj: Obj, args: [u64]) -> T needs { Godot } {
+    Pod.from_words(Godot.words(PlainCall { id, spec, obj, args }))
+}
+
+// The short forms of the general call, for those that need no bytes.
 
 priv fn call_void(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) needs { Godot } {
     let _ = run(id, spec, obj, args, texts)

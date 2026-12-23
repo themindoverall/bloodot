@@ -6,6 +6,7 @@ service_wiring|turn a pointer into a handle|pub fn a() -> gd.Node2D { gd.handle(
 privacy_violation|build a handle|pub fn a(n: gd.Node2D) -> gd.Sprite2D { gd.Sprite2D { o: n.o } }
 privacy_violation|build an object identity|pub fn a() -> gd.Obj { gd.Obj { id: 1u64, ptr: 4096u64 } }
 privacy_violation|build a call|pub fn a(n: gd.Node2D) needs { gd.Godot } { let _ = gd.Godot.call(gd.Call { id: 3u32, spec: "f", obj: n.o, args: [], texts: [], blob: [] }) }
+privacy_violation|build a plain call|pub fn a(n: gd.Node2D) needs { gd.Godot } { let none: [u64] = []; let _ = gd.Godot.word(gd.PlainCall { id: 3u32, spec: "f", obj: n.o, args: none }) }
 privacy_violation|forge a checked class|pub fn a(n: gd.Node2D) -> gd.Sprite2D { gd.Class.from_checked(gd.Checked { class: 16u32, obj: n.o }) }
 unbound_name|use the package's private helpers|pub fn a(n: gd.Node2D) needs { gd.Godot } { gd.call_void(3u32, "f", n.o, [], []) }
 type_mismatch|pass a handle of the wrong class|pub fn a(n: gd.Node2D) needs { gd.Godot } { n.as_node().add_child(n, false, .Disabled) }
