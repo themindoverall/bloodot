@@ -16,6 +16,11 @@ priv layer FakeTools(tools: Tools): std.sys.Process needs { std.sys.Fs } {
                 return said(0u8, "")
             }
             if cmd.args[1] == "map" {
+                for dir in [GLUE, DEV_GLUE] {
+                    if (std.sys.Fs.read_text("${cmd.cwd}/${dir}/src/glue.blood") ?? "").contains("game.gone") {
+                        return said(1u8, "{\"ok\":false,\"diagnostics\":[\"[contract] rejected unbound_name: game.gone is not bound (in ${dir}/src/glue.blood:2:1)\"]}")
+                    }
+                }
                 return said(0u8, "{\"sigs\":[{\"name\":\"game.ball.Ball\"},{\"name\":\"game.ball.Class_for_Ball\"}]}")
             }
             if tools.findings == "" { return said(0u8, "{\"ok\":true,\"diagnostics\":[]}") }
@@ -107,6 +112,20 @@ test "sync restores what a clean checkout lacks and follows the runtime library"
         let upgraded = Report { verb: "sync" }
         assert outcome(mut upgraded, try sync_in("/w/pong", true, mut upgraded)) == "0 "
         assert upgraded.changed == [".bloodot/bloodot", "${DEV_GLUE}/src/glue.blood", "bloodot.lock"]
+    }
+}
+
+test "glue that names something gone is written again" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, FakeTools(Tools { godot: "4.8.stable.x" }) } {
+        install()?
+        let r = Report { verb: "new" }
+        assert outcome(mut r, try new_project("/w/pong", mut r)) == "0 "
+        let good = std.sys.Fs.read_text("/w/pong/${DEV_GLUE}/src/glue.blood")?
+        for dir in [GLUE, DEV_GLUE] { std.sys.write_text("/w/pong/${dir}/src/glue.blood", "namespace x\nuse game.gone")? }
+        let again = Report { verb: "sync" }
+        assert outcome(mut again, try sync_in("/w/pong", false, mut again)) == "0 "
+        assert std.sys.Fs.read_text("/w/pong/${DEV_GLUE}/src/glue.blood")? == good
+        assert again.changed.contains("glue/src/glue.blood")
     }
 }
 

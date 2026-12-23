@@ -18,14 +18,15 @@ pub fn dispatch(class_id: u32, slot: u32, inst_raw: u64, ctx_raw: u64, delta: f6
             0u32 => enter_0(slot, inst, ctx, delta),
             1u32 => enter_1(slot, inst, ctx, delta),
             2u32 => enter_2(slot, inst, ctx, delta),
+            3u32 => enter_3(slot, inst, ctx, delta),
             bloodot.glue.SYSTEM_CLASS => register(),
             _ => (),
         }
     }
-    if class_id == bloodot.glue.SYSTEM_CLASS || class_id == 3u32 {
+    if class_id == bloodot.glue.SYSTEM_CLASS || class_id == 4u32 {
         provide { bloodot.Raw, bloodot_bridge.Live } {
             if class_id == bloodot.glue.SYSTEM_CLASS {
-                bloodot_bridge.install(3u32)
+                bloodot_bridge.install(4u32)
             } else {
                 bloodot_bridge.enter(slot, BUILD_HASH)
             }
@@ -61,6 +62,15 @@ priv fn register() needs { bloodot.Raw } {
         fixtures.ticker.Ticker.props(),
         [fixtures.ticker.Ticker.get_ticks_spec(), fixtures.ticker.Ticker.set_speed_to_infinity_spec()],
         fixtures.ticker.Signals.signals(),
+    )
+    bloodot.glue.require_base(fixtures.wires.Wires.class_spec(), gd.class_name<gd.Node2D>())
+    bloodot.glue.register(
+        3u32,
+        fixtures.wires.Wires.class_spec(),
+        [bloodot.glue.SLOT_EXIT_TREE, bloodot.glue.SLOT_INPUT],
+        fixtures.wires.Wires.props(),
+        [fixtures.wires.Wires.area_spec(), fixtures.wires.Wires.ask_spec(), fixtures.wires.Wires.ask_nobody_spec(), fixtures.wires.Wires.call_back_spec(), fixtures.wires.Wires.call_back_then_trap_spec(), fixtures.wires.Wires.clear_spec(), fixtures.wires.Wires.count_refs_spec(), fixtures.wires.Wires.describe_spec(), fixtures.wires.Wires.echo_spec(), fixtures.wires.Wires.first_child_spec(), fixtures.wires.Wires.get_log_spec(), fixtures.wires.Wires.leave_spec(), fixtures.wires.Wires.maybe_spec(), fixtures.wires.Wires.meet_spec(), fixtures.wires.Wires.names_spec(), fixtures.wires.Wires.note_spec(), fixtures.wires.Wires.on_child_spec(), fixtures.wires.Wires.on_custom_spec(), fixtures.wires.Wires.on_visibility_spec(), fixtures.wires.Wires.sum_spec(), fixtures.wires.Wires.unwire_spec(), fixtures.wires.Wires.vanish_spec(), fixtures.wires.Wires.wire_spec()],
+        fixtures.wires.Signals.signals(),
     )
 }
 
@@ -189,6 +199,76 @@ priv fn call_2(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.ticker
     let result = match slot {
         16u32 => fixtures.ticker.Ticker.get_ticks_invoke(mut s, args),
         17u32 => fixtures.ticker.Ticker.set_speed_to_infinity_invoke(mut s, args),
+        _ => bloodot.glue.prop(mut s, slot, args),
+    }
+    bloodot.glue.put(handle, move s)
+    .Some(result)
+}
+
+// -------- fixtures.wires.Wires --------
+
+priv fn enter_3(slot: u32, inst: bloodot.Instance, ctx: bloodot.CallCtx, delta: f64) needs { bloodot.Raw, bloodot.Ptrcall, bloodot.Scene, gd.Godot } {
+    if slot == bloodot.glue.SLOT_CREATE { return bloodot.glue.create<fixtures.wires.Wires>(inst) }
+    if slot == bloodot.glue.SLOT_FREE { return bloodot.glue.free<fixtures.wires.Wires>(inst) }
+    if bloodot.glue.is_state_slot(slot) { return bloodot.glue.state_unsupported(ctx) }
+    let handle = bloodot.glue.handle(inst)
+    let me = bloodot.Me.of(inst.object(), gd.handle<gd.Node2D>(inst.object()))
+    if bloodot.glue.is_input_slot(slot) {
+        let event = gd.handle<gd.InputEvent>(ctx.event())
+        return bloodot.glue.finish_hook(input_3(slot, handle, me, event), "fixtures.wires.Wires")
+    }
+    if slot < bloodot.glue.SLOT_METHOD {
+        bloodot.glue.finish_hook(hook_3(slot, handle, me, delta), "fixtures.wires.Wires")
+    } else {
+        bloodot.glue.finish_call(ctx, call_3(slot, handle, me, ctx.args()), "fixtures.wires.Wires")
+    }
+}
+
+priv fn hook_3(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.wires.Signals>, delta: f64) -> bool needs { bloodot.Scene, gd.Godot } {
+    let .Some(s) = bloodot.glue.take<fixtures.wires.Wires>(handle) else { return false }
+    match slot {
+        bloodot.glue.SLOT_EXIT_TREE => {
+            fixtures.wires.Wires.exit_tree(mut s, me)
+            bloodot.glue.put(handle, move s)
+        },
+        _ => bloodot.glue.put(handle, move s),
+    }
+    true
+}
+
+priv fn input_3(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.wires.Signals>, event: gd.InputEvent) -> bool needs { bloodot.Scene, gd.Godot } {
+    let .Some(s) = bloodot.glue.take<fixtures.wires.Wires>(handle) else { return false }
+    if slot == bloodot.glue.SLOT_INPUT { fixtures.wires.Wires.input(mut s, me, event) }
+    bloodot.glue.put(handle, move s)
+    true
+}
+
+priv fn call_3(slot: u32, handle: u64, me: bloodot.Me<gd.Node2D, fixtures.wires.Signals>, args: [bloodot.Variant]) -> Option<bloodot.Variant> needs { bloodot.Scene, gd.Godot } {
+    let .Some(s) = bloodot.glue.take<fixtures.wires.Wires>(handle) else { return .None }
+    let result = match slot {
+        16u32 => fixtures.wires.Wires.area_invoke(mut s, args),
+        17u32 => fixtures.wires.Wires.ask_invoke(mut s, me, args),
+        18u32 => fixtures.wires.Wires.ask_nobody_invoke(mut s, me, args),
+        19u32 => fixtures.wires.Wires.call_back_invoke(mut s, me, args),
+        20u32 => fixtures.wires.Wires.call_back_then_trap_invoke(mut s, me, args),
+        21u32 => fixtures.wires.Wires.clear_invoke(mut s, args),
+        22u32 => fixtures.wires.Wires.count_refs_invoke(mut s, me, args),
+        23u32 => fixtures.wires.Wires.describe_invoke(mut s, me, args),
+        24u32 => fixtures.wires.Wires.echo_invoke(mut s, args),
+        25u32 => fixtures.wires.Wires.first_child_invoke(mut s, me, args),
+        26u32 => fixtures.wires.Wires.get_log_invoke(mut s, args),
+        27u32 => fixtures.wires.Wires.leave_invoke(mut s, me, args),
+        28u32 => fixtures.wires.Wires.maybe_invoke(mut s, args),
+        29u32 => fixtures.wires.Wires.meet_invoke(mut s, me, args),
+        30u32 => fixtures.wires.Wires.names_invoke(mut s, me, args),
+        31u32 => fixtures.wires.Wires.note_invoke(mut s, args),
+        32u32 => fixtures.wires.Wires.on_child_invoke(mut s, me, args),
+        33u32 => fixtures.wires.Wires.on_custom_invoke(mut s, args),
+        34u32 => fixtures.wires.Wires.on_visibility_invoke(mut s, me, args),
+        35u32 => fixtures.wires.Wires.sum_invoke(mut s, args),
+        36u32 => fixtures.wires.Wires.unwire_invoke(mut s, me, args),
+        37u32 => fixtures.wires.Wires.vanish_invoke(mut s, me, args),
+        38u32 => fixtures.wires.Wires.wire_invoke(mut s, me, args),
         _ => bloodot.glue.prop(mut s, slot, args),
     }
     bloodot.glue.put(handle, move s)

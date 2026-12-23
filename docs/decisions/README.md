@@ -27,3 +27,4 @@ See also: [DevEx & Full-Stack Architecture Design](../designs/devex-architecture
 | [20261222-016](20261222-016-games-use-gd.md) | 2026-12-22 | Accepted | Games use the generated `gd` package (amends 007, 008, 013, 014) |
 | [20261222-017](20261222-017-test-and-dev-verbs.md) | 2026-12-22 | Accepted | `bloodot test` and `bloodot dev` as built (amends 008, 009, 011, 015) |
 | [20261222-018](20261222-018-input-drawing-peers-and-the-demo.md) | 2026-12-22 | Accepted | Input and draw hooks, peers, simulated input, and the demo as a project (amends 004, 013, 015) |
+| [20261222-019](20261222-019-whole-api-signals-and-calls-by-name.md) | 2026-12-22 | Accepted | The whole API, typed signals, and calls by name (amends 005, 006, 013, 014, 018) |

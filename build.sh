@@ -20,11 +20,24 @@ echo "[3/5] Running unit tests and building extensions..."
 # The scene the bridge tests drive, with release glue: it must hold no bridge.
 cp testbed/godot_dev/{project.godot,main.tscn,main.gd} testbed/godot/fixtures.gdextension .bloodot/release_game/
 jobs=()
-blood test & jobs+=($!)
-blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so & jobs+=($!)
-blood build fixtures_dev_glue --emit cdylib -o testbed/godot_dev/bin/libfixtures_dev.so & jobs+=($!)
-blood build fixtures_glue --release --emit cdylib -o .bloodot/release_game/bin/libfixtures.so & jobs+=($!)
-blood build bridge_check.main -o .bloodot/bridge_check & jobs+=($!)
+# These share one Blood store, where the newest writer wins and tells the others to start again.
+retry() {
+    local log out=0
+    log="$(mktemp .bloodot/job.XXXXXX)"
+    for _ in 1 2 3 4; do
+        out=0
+        "$@" > "$log" 2>&1 || out=$?
+        [[ $out != 0 ]] && grep -q "superseded by a newer owner" "$log" || break
+    done
+    cat "$log"
+    rm "$log"
+    return "$out"
+}
+retry blood test & jobs+=($!)
+retry blood build fixtures_glue "${FLAGS[@]}" --emit cdylib -o testbed/godot/bin/libfixtures.so & jobs+=($!)
+retry blood build fixtures_dev_glue --emit cdylib -o testbed/godot_dev/bin/libfixtures_dev.so & jobs+=($!)
+retry blood build fixtures_glue --release --emit cdylib -o .bloodot/release_game/bin/libfixtures.so & jobs+=($!)
+retry blood build bridge_check.main -o .bloodot/bridge_check & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 [[ $failed == 0 ]] || exit 1

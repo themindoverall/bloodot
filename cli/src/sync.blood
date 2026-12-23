@@ -163,7 +163,7 @@ priv fn sync_glue(p: Project, hash: str, mut report: Report) needs { std.sys.Fs,
         return
     }
     try {
-        let classes = discover(p.root, GAME, mut report)?
+        let classes = discover(p.root, GAME, [GLUE, DEV_GLUE], mut report)?
         write_glue(p.root, GAME, GLUE, classes, .None, false, mut report)?
         write_glue(p.root, GAME, DEV_GLUE, classes, .Some(hash.clone()), false, mut report)?
         let lines: Vec<str> = [glue_stamp(p, hash)]

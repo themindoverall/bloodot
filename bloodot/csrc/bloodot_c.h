@@ -121,8 +121,8 @@ uint64_t bloodot_event_object(uint64_t ctx_ptr);
 
 /*
  * Values cross as bytes, which bloodot_value.h describes. bloodot_args writes a count, then for
- * each argument its declared class as text and its value; it returns the length, and
- * bloodot_take copies the bytes out. The other two return 0 if a value names a freed object.
+ * each argument its declared class as text and its value; it returns the length, 0 for no
+ * arguments, and bloodot_take copies the bytes out. The other two return 0 if a value names a freed object.
  */
 uint64_t bloodot_args(uint64_t ctx_ptr);
 void bloodot_take(uint8_t *buf, size_t buf_len);

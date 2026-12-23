@@ -89,7 +89,7 @@ The game package depends on `bloodot` without `allow_ffi`. After you add or rena
 
 ## Calling Godot
 
-`me.node()` is the class's own node. The generated `gd` package holds typed calls for Godot's API, about 90% of its methods:
+`me.node()` is the class's own node. The generated `gd` package holds typed calls for the whole Godot API, with its documentation and default values:
 
 ```blood
 let node = me.node()
@@ -100,9 +100,43 @@ let editing = gd.Engine.singleton().is_editor_hint()
 
 - **Handles** such as `gd.Node2D` do not keep the object alive. Using one whose object is gone traps.
 - **`gd.Sprite2D.new()`** returns a node you must add to a parent (`.add_to(..)`) or free. The compiler refuses to forget it.
+- **Lists** are `Vec`s: `polygon.set_polygon(points)` takes a `Vec<bloodot.Vector2>`, and `node.get_children()` returns a `Vec<gd.Node>`.
+- **A `RefCounted` result** is a `gd.Ref`, which you must release. `gd.hold(event)` takes a reference to an object you only have a handle to.
 - **To find a method,** search the source: `grep -rn 'fn Timer\.' .bloodot/gd/src`.
 
 `sync` writes `gd` for the Godot on your machine. In this repository `bindgen/generate.sh` does, and `build.sh` runs it.
+
+## Signals
+
+Every engine signal has a function. Connect it to a derived method of your class:
+
+```blood
+pub fn Door.ready(mut s: Door, me: bloodot.Me<gd.Area2D, Signals>) needs { bloodot.Scene, gd.Godot } {
+    me.node().signal_body_entered().connect(me.node(), Door.on_body_slot())
+}
+
+@derive(bloodot.Method)
+pub fn Door.on_body(mut s: Door, me: bloodot.Me<gd.Area2D, Signals>, body: gd.Node2D) needs { bloodot.Scene, gd.Godot } {
+    me.emit(.Opened { by: body.as_node().get_name() })
+}
+```
+
+The derive makes `on_body_slot()`. If the method's arguments are not the signal's, the game does not compile. `gd.signal<(i64, str)>(node, "custom")` names a signal that GDScript declares; those types are checked when it is sent.
+
+A method that returns nothing may be called while its node is busy, for example by a signal the node caused itself. It then runs right after the current call. A method that returns a value is refused in that case, and Godot reports it.
+
+## Calling GDScript
+
+`call`, `get` and `set` reach anything by name, and exchange `bloodot.Variant`s:
+
+```blood
+let left = enemy.as_object().call("hit", [bloodot.variant(10i64)]).to<i64>() ?? 0
+```
+
+- `bloodot.variant(x)` takes numbers, text, math types, handles, lists and `bloodot.Dict`. `.to<T>()` gives `None` if the value is something else.
+- Calling a method that does not exist traps. Ask `has_method` first if you are not sure.
+- `gd.object(value)` turns an object inside a `Variant` into a handle, and `gd.cast` finds its class.
+- Derived methods, exported fields and signals can use all these types too. For a parameter like `gd.Node2D`, Godot refuses null and objects of other classes; `Option<gd.Node2D>` allows null.
 
 ## Using another Blood node
 
@@ -114,7 +148,7 @@ let _ = orbiter.with { mut o => o.boost(1.25) }      // change it
 let .Some(o) = orbiter.read() else { return }        // or copy it
 ```
 
-Both give `None` if the node is gone, is of another class, was disabled by a trap, or is in the middle of a call. To hear another node's signals, connect them in the scene to a derived method. [demo/game/src/demo.blood](demo/game/src/demo.blood) does all of this.
+Both give `None` if the node is gone, is of another class, was disabled by a trap, or is in the middle of a call. To hear another node's signals, connect them in the scene, or with `gd.signal`. [demo/game/src/demo.blood](demo/game/src/demo.blood) does all of this.
 
 ## When Blood code traps
 

@@ -83,7 +83,7 @@ pub fn Demo.process(mut s: Demo, me: bloodot.Me<gd.Node2D, bloodot.NoSignals>, d
     let .Some(p) = spring(me).read() else { return }
     let .Some(node) = me.node().as_node().get_node("HudLayer/HudLabel") else { return }
     let label: Option<gd.Label> = gd.cast(node)
-    if label is .Some(l) { l.set_text(hud(bloodot.Scene.godot_version().to_str(), o, p, s.last_event)) }
+    if label is .Some(l) { l.set_text(hud(version(), o, p, s.last_event)) }
 }
 
 pub fn Demo.draw(s: Demo, me: bloodot.Me<gd.Node2D, bloodot.NoSignals>) needs { bloodot.Scene, gd.Godot } {
@@ -95,7 +95,12 @@ pub fn Demo.draw(s: Demo, me: bloodot.Me<gd.Node2D, bloodot.NoSignals>) needs { 
         o.center, o.orbit_radius.to_f64(), 0.0, bloodot.TAU, 96, bloodot.Color.rgba(0.28f32, 0.55f32, 0.75f32, 0.35f32), 2.0, true,
     )
     canvas.draw_line(target, p.position(), bloodot.Color.rgba(0.32f32, 0.78f32, 1.0f32, 0.5f32), 2.0, true)
-    canvas.draw_circle(target, 5.0, bloodot.Color.rgba(0.95f32, 0.35f32, 0.42f32, 0.8f32), true, -1.0, false)
+    canvas.draw_circle(target, 5.0, bloodot.Color.rgba(0.95f32, 0.35f32, 0.42f32, 0.8f32))
+}
+
+/// Such as `4.8-stable (official)`.
+priv fn version() -> str needs { gd.Godot } {
+    (gd.Engine.singleton().get_version_info().get("string") ?? bloodot.Variant.Nil).to<str>() ?? ""
 }
 
 /// The text at the top of the window.

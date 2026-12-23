@@ -57,6 +57,8 @@ test "every Blood example in the guide is text that new writes" {
     for t in guide.topics() {
         let text = guide.text(t.name) ?? ""
         assert text != ""
+        // `cli/e2e.sh` compiles and plays the examples of this one.
+        if t.name == "godot" { continue }
         for example in fenced(text, "blood") {
             examples = examples + 1u64
             assert example.trim().len() > 40u64

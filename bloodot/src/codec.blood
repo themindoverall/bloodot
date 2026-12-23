@@ -7,7 +7,8 @@ namespace bloodot
 /// The bytes of one or more values, in order.
 pub struct Blob { pub bytes: std.bytes.Bytes }
 
-pub fn Blob.new() -> Blob { Blob { bytes: std.bytes.Bytes.new() } }
+/// Has room for a few plain values, so most calls allocate once.
+pub fn Blob.new() -> Blob { Blob { bytes: std.bytes.Bytes.with_capacity(64u64) } }
 
 pub fn Blob.of(v: Variant) -> Blob {
     let b = Blob.new()
@@ -180,7 +181,7 @@ pub fn Blob.variant(mut b: Blob, v: Variant) {
         .Object { value } => {
             b.tag(.Object)
             b.word(value.id)
-            b.word(value.ptr)
+            b.word(0u64) // C looks the object up
         },
         .Callable { value } => {
             b.tag(.Callable)

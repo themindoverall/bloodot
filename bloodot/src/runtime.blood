@@ -47,8 +47,10 @@ pub fn CallCtx.event(ctx: CallCtx) -> ObjectPtr needs { Raw } {
 
 /// The call's arguments. C has checked them against the method's signature, objects included.
 pub fn CallCtx.args(ctx: CallCtx) -> Vec<Variant> needs { Raw } {
-    let r = Reader.new(take_reply(Raw.args(ctx.raw)))
     let out: Vec<Variant> = []
+    let len = Raw.args(ctx.raw)
+    if len == 0u64 { return out }
+    let r = Reader.new(take_reply(len))
     for _ in 0..r.count() {
         let class = r.text()
         let v = r.variant()

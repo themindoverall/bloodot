@@ -33,8 +33,8 @@ pub struct Call {
 pub struct Reply {
     priv id: u32
     priv words: [u64; 8]
-    priv text: str
-    priv blob: std.bytes.Bytes
+    /// A text result, or one in the format of `bloodot.Reader`.
+    priv bytes: std.bytes.Bytes
 }
 
 /// What is being called, such as `m Node2D get_position 3341600327 >1`. For recording layers.
@@ -48,14 +48,9 @@ pub layer LiveGodot: Godot needs { bloodot.Ptrcall } {
         let status = bloodot.Ptrcall.call(c.id, c.spec, c.obj.id, c.obj.ptr, c.args, c.blob, mut words)
         // C has already reported why. The trap firewall contains this.
         if status == 0u8 { stop() }
-        let text = if status == 2u8 { take_text(words[0]) } else { "" }
-        let blob = if status == 3u8 { take_bytes(words[0]) } else { std.bytes.Bytes.new() }
-        Reply { id: c.id, words, text, blob }
+        let bytes = if status > 1u8 { take_bytes(words[0]) } else { std.bytes.Bytes.new() }
+        Reply { id: c.id, words, bytes }
     }
-}
-
-priv fn take_text(len: u64) -> str needs { bloodot.Ptrcall } {
-    std.text.from_utf8_lossy(take_bytes(len).view_of())
 }
 
 priv fn take_bytes(len: u64) -> std.bytes.Bytes needs { bloodot.Ptrcall } {
@@ -98,7 +93,7 @@ priv fn f64_of(r: Reply) -> f64 { std.f64.from_bits(r.words[0]) }
 /// Godot writes a bool result as one byte.
 priv fn bool_of(r: Reply) -> bool { r.words[0] & 255u64 != 0u64 }
 
-priv fn str_of(r: Reply) -> str { r.text.clone() }
+priv fn str_of(r: Reply) -> str { std.text.from_utf8_lossy(r.bytes.view_of()) }
 
 priv fn pod_of<T: Pod>(r: Reply) -> T { Pod.from_words(r.words) }
 
@@ -122,7 +117,7 @@ priv fn must_obj_of<T: Class>(r: Reply) -> T {
 priv fn must_ref_of<T: Class>(r: Reply) -> Ref<T> { Ref { h: must_obj_of(r) } }
 
 /// The rest of the results come as bytes.
-priv fn reader(r: Reply) -> bloodot.Reader { bloodot.Reader.new(r.blob.clone()) }
+priv fn reader(r: Reply) -> bloodot.Reader { bloodot.Reader.new(r.bytes.clone()) }
 
 priv fn variant_of(r: Reply) -> bloodot.Variant {
     let from = reader(r)
@@ -261,8 +256,7 @@ priv fn call_ref<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts
 }
 
 priv fn call_str(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> str needs { Godot } {
-    let r = run(id, spec, obj, args, texts)
-    std.mem.take(mut r.text)
+    str_of(run(id, spec, obj, args, texts))
 }
 
 priv fn must_obj<T: Class>(id: u32, spec: view str, obj: Obj, args: [u64], texts: [view str]) -> T needs { Godot } {

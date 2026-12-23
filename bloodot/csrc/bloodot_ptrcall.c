@@ -16,7 +16,8 @@ typedef struct {
     char ret;
     char args[MAX_ARGS + 1];
     char text_kinds[MAX_ARGS + 1];
-    uint8_t arg_count, text_count, arg_words;
+    uint8_t arg_count, text_count, value_count, arg_words;
+    int32_t ret_value; /* the bloodot_value_type of `ret` */
     char cls[NAME], method[NAME];
     GDExtensionMethodBindPtr bind;
 } Entry;
@@ -137,10 +138,12 @@ static bool parse(const uint8_t *spec, size_t len, Entry *e) {
         if (is_text(*p)) e->text_kinds[e->text_count++] = *p;
         else if (*p == 'O') e->arg_words += 2;
         else if (*p >= '1' && *p <= '8') e->arg_words += (uint8_t)(*p - '0');
-        else if (bloodot_value_type(*p) < 0) return false;
+        else if (bloodot_value_type(*p) >= 0) e->value_count++;
+        else return false;
     }
     if (*p != '>') return false;
     e->ret = p[1];
+    e->ret_value = bloodot_value_type(e->ret);
     e->bind = find_bind(e->cls, e->method, strtoll(hash, NULL, 10));
     return true;
 }
@@ -280,7 +283,7 @@ static uint8_t call_method(
     if (status == BLOODOT_CALL_OK) {
         /* Zeroed: Godot assigns into String and Ref results, so they must start valid. */
         BloodotSlot out = {{0}};
-        int32_t type = bloodot_value_type(e->ret);
+        int32_t type = e->ret_value;
         if (type >= 0) bloodot_value_init(type, &out);
         api.ptrcall(e->bind, obj, ptrs, e->ret == 'v' ? NULL : &out);
         if (e->ret == 'O') {
@@ -301,7 +304,7 @@ static uint8_t call_method(
             memcpy(ret, out.words, ret_len * sizeof(uint64_t));
         }
     }
-    for (uint32_t i = 0; i < done; i++) {
+    for (uint32_t i = 0; e->value_count && i < done; i++) {
         int32_t type = bloodot_value_type(e->args[i]);
         if (type >= 0) bloodot_value_free(type, &values[i]);
     }

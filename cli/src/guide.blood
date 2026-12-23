@@ -1,5 +1,6 @@
 /// `bloodot guide`: short topics for the bloodot that prints them. Blood examples are cut from
-/// the files `new` writes, never typed here, so they always compile.
+/// the files `new` writes, so they always compile. Those of `godot` are typed here, as whole
+/// functions: `cli/e2e.sh` adds them to a new game and plays it.
 namespace bloodot_cli.guide
 
 pub struct Topic { pub name: str, pub about: str }
@@ -9,6 +10,7 @@ pub fn topics() -> Vec<Topic> {
         Topic { name: "start", about: "from an empty folder to a running game" },
         Topic { name: "layout", about: "what each folder is for and who writes it" },
         Topic { name: "classes", about: "a Godot class in Blood: fields, hooks, methods, signals" },
+        Topic { name: "godot", about: "calling Godot: signals, lists, references, GDScript by name" },
         Topic { name: "testing", about: "testing game code, with and without Godot" },
         Topic { name: "dev", about: "editing while the game runs" },
         Topic { name: "config", about: "bloodot.toml and bloodot.lock" },
@@ -30,6 +32,7 @@ pub fn text(topic: str) -> Option<str> {
     if topic == "start" { return .Some(START) }
     if topic == "layout" { return .Some(LAYOUT) }
     if topic == "classes" { return .Some(classes()) }
+    if topic == "godot" { return .Some(GODOT) }
     if topic == "testing" { return .Some(testing()) }
     if topic == "dev" { return .Some(DEV) }
     if topic == "config" { return .Some(config_topic()) }
@@ -101,6 +104,54 @@ priv fn classes() -> str {
     out.push("\nAnother node of a class of yours is a peer: `let ball: bloodot.Peer<Ball> = gd.peer_at(node, \"Ball\")`.\n`ball.with { mut b => .. }` runs code on its state, and `ball.read()` copies it. Both give `None` if\nthe node is not there or is in the middle of a call.\n")
     out
 }
+
+priv const GODOT: str = r#"# Calling Godot
+
+`gd` has every method of your Godot, with default values. Arrays are `Vec`s, a Dictionary is a
+`bloodot.Dict`, and any value is a `bloodot.Variant`.
+
+## Signals
+
+```blood
+/// Call it from `Ball.ready`.
+pub fn Ball.start_timer(me: bloodot.Me<gd.Node2D, Signals>) needs { gd.Godot } {
+    let timer = gd.Timer.new().add_to(me.node().as_node())
+    timer.signal_timeout().connect(me.node(), Ball.on_timeout_slot())
+    timer.start(0.5)
+}
+
+@derive(bloodot.Method)
+pub fn Ball.on_timeout(s: Ball) needs { bloodot.Scene } {
+    bloodot.Scene.print("[Ball] ${s.mover.bounces} bounces")
+}
+```
+
+The derive makes `on_timeout_slot()`. Its arguments must be the
+signal's, or the game does not compile: `signal_body_entered` of `gd.Area2D` needs `body: gd.Node2D`.
+`gd.signal<(i64, str)>(node, "custom")` names a signal of a script. Connect twice and Godot reports it.
+
+A method that returns nothing and is called while its node is busy runs right after the current
+call. One that returns a value is refused then.
+
+## Scripts, by name
+
+```blood
+/// Hits a node whose GDScript has `var armor` and `func hit(damage, by)`. Returns the health left.
+pub fn hit(enemy: gd.Node, by: gd.Node2D) -> i64 needs { gd.Godot } {
+    let script = enemy.as_object()
+    script.set("armor", bloodot.variant(3i64))
+    script.call("hit", [bloodot.variant(10i64), bloodot.variant(by)]).to<i64>() ?? 0
+}
+```
+
+Give number literals a type: `10i64`, `0.5f64`. A method that does not exist traps; `has_method`
+asks. `gd.object(value)` turns an object in a `Variant` into a handle, and `gd.cast` finds its class.
+
+## References
+
+A `RefCounted` result is a `gd.Ref<T>`: call `.release()` when done, or the game does not compile.
+`gd.hold(handle)` takes one for an object you were only shown, such as an input event.
+"#
 
 priv fn testing() -> str {
     let out = "# Testing\n\n```sh\nbloodot test\nbloodot test -k bounces\nblood test --skip-tag godot\n```\n\nThe second runs only the tests whose name holds that text. The third skips those that play the\ngame, and answers in milliseconds.\n\nMost tests need no Godot. Put them in `*_tests.blood` beside the code.\n\n"

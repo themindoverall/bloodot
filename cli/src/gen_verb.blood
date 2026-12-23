@@ -10,7 +10,8 @@ pub fn generate(
     root: str, game: str, out: str, bridge_hash: Option<str>, check: bool, mut report: Report,
 ) -> u8 needs { std.sys.Fs, std.sys.Process } fails { Failure } {
     if !check { ensure_loadable(root, out)? }
-    let classes = discover(root, game, mut report)?
+    let rewritten: Vec<str> = if check { [] } else { [std.path.normalize(out)] }
+    let classes = discover(root, game, rewritten, mut report)?
     write_glue(root, game, out, classes, bridge_hash, check, mut report)?
     if check && report.changed.len() > 0 {
         fail failure(EXIT_FAILED, "stale_glue", "`${std.path.normalize(out)}` is out of date", "run the same `bloodot gen` without --check")
@@ -18,10 +19,20 @@ pub fn generate(
     EXIT_OK
 }
 
-/// The Godot classes of the package `game`.
-pub fn discover(root: str, game: str, mut report: Report) -> Vec<gen.ClassInfo> needs { std.sys.Process } fails { Failure } {
-    let classes = try { gen.discover(game, definitions(root, game)?)? } catch {
-        Failure { exit, diagnostics } => fail Failure { exit, diagnostics },
+/// The Godot classes of the package `game`. The glue packages `rewritten` are about to be written
+/// again. They may name a class the game no longer has, or a function the runtime no longer has,
+/// and then Blood loads nothing: they are emptied, and the game is read once more.
+pub fn discover(root: str, game: str, rewritten: [str], mut report: Report) -> Vec<gen.ClassInfo> needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let defs = try { definitions(root, game)? } catch {
+        Failure { exit, diagnostics } => {
+            let stale = false
+            for d in diagnostics { for dir in rewritten { if (d.path ?? "").starts_with("${dir}/") { stale = true } } }
+            if !stale { fail Failure { exit, diagnostics } }
+            for dir in rewritten { empty_glue(root, dir)? }
+            definitions(root, game)?
+        },
+    }
+    let classes = try { gen.discover(game, defs)? } catch {
         e => fail failure(EXIT_FAILED, e.code(), e.message(), ""),
     }
     for c in classes { report.classes.push(c.path.clone()) }
@@ -63,15 +74,19 @@ priv fn glue_dir(root: str, out: str) -> str {
 /// workspace. On a clean checkout this writes an empty glue package for it to load.
 pub fn ensure_loadable(root: str, out: str) needs { std.sys.Fs } fails { Failure } {
     let dir = glue_dir(root, out)
+    let whole = try { std.sys.Fs.exists("${dir}/package.blood")? && std.sys.Fs.exists("${dir}/src/glue.blood")? } catch {
+        std.sys.IoError { .. } => fail cannot("read", dir),
+    }
+    if !whole { empty_glue(root, out)? }
+}
+
+priv fn empty_glue(root: str, out: str) needs { std.sys.Fs } fails { Failure } {
+    let dir = glue_dir(root, out)
     let package = gen.package_name(std.path.normalize(out))
     try {
         std.sys.Fs.make_dir_all("${dir}/src")?
-        if !std.sys.Fs.exists("${dir}/package.blood")? {
-            std.sys.write_text("${dir}/package.blood", "Package { name: \"${package}\" }\n")?
-        }
-        if !std.sys.Fs.exists("${dir}/src/glue.blood")? {
-            std.sys.write_text("${dir}/src/glue.blood", "namespace ${package}\n")?
-        }
+        std.sys.write_text("${dir}/package.blood", "Package { name: \"${package}\" }\n")?
+        std.sys.write_text("${dir}/src/glue.blood", "namespace ${package}\n")?
     } catch { std.sys.IoError { .. } => fail cannot("write", dir) }
 }
 

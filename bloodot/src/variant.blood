@@ -4,7 +4,6 @@ namespace bloodot
 /// a GDScript script. [[variant]] makes one and [[Variant.to]] reads one:
 ///
 ///     let left = enemy.call("hit", [bloodot.variant(10i64)]).to<i64>() ?? 0
-@derive(std.Eq)
 pub enum Variant {
     Nil
     Bool { value: bool }
@@ -34,6 +33,21 @@ pub enum Variant {
     PackedColors { items: Vec<Color> }
     /// Four numbers for each vector.
     PackedVector4 { items: Vec<f32> }
+}
+
+/// Same type and same content. Compares lists and dictionaries as bytes, because deriving this for
+/// a type that contains itself adds 0.4 s to every cold check (Blood 0.0.19). So inside them, and
+/// only there, `0.0` and `-0.0` differ.
+impl std.Eq for Variant {
+    fn eq(a: Variant, b: Variant) -> bool {
+        match a {
+            .Float { value } => if b is .Float { value: other } { value == other } else { false },
+            .Vector2 { value } => if b is .Vector2 { value: other } { value == other } else { false },
+            .Vector3 { value } => if b is .Vector3 { value: other } { value == other } else { false },
+            .Color { value } => if b is .Color { value: other } { value == other } else { false },
+            _ => Blob.of(a).bytes.view_of() == Blob.of(b).bytes.view_of(),
+        }
+    }
 }
 
 /// `v` as a Godot value.

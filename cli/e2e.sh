@@ -72,6 +72,32 @@ clean_clone() {
     expect 0 '"[Ball] ready" in r["output"] and "ERROR" not in r["output"]' run --headless --timeout 60 -- --quit-after 5
 }
 
+# The examples of this topic are not in the files `new` writes.
+guide_examples() {
+    fresh guide_examples
+    "$bloodot" guide godot | sed -n '/^```blood$/,/^```$/{/^```/d;p}' > examples.txt
+    [[ "$(grep -c '^pub fn' examples.txt)" == 3 ]] || die "examples: $(cat examples.txt)"
+    cat examples.txt >> game/src/ball.blood
+    cat > godot/enemy.gd <<'GD'
+extends Node
+var armor := 0
+func hit(damage: int, by: Node2D) -> int:
+	return 100 - damage + armor if by.name == "Ball" else 0
+GD
+    sed -i 's|^\[gd_scene format=3\]|[gd_scene format=3]\n\n[ext_resource type="Script" path="res://enemy.gd" id="1"]|' godot/scenes/main.tscn
+    printf '\n[node name="Enemy" type="Node" parent="."]\nscript = ExtResource("1")\n' >> godot/scenes/main.tscn
+    sed -i 's/^    s.start_at(me.node().get_position())$/&\n    Ball.start_timer(me)\n    if me.node().as_node().get_node("..\/Enemy") is .Some(enemy) { bloodot.Scene.print("left ${hit(enemy, me.node())}") }/' game/src/ball.blood
+    expect 0 '"left 93" in r["output"] and "[Ball] 0 bounces" in r["output"] and "ERROR" not in r["output"]' \
+        run --headless --timeout 60 -- --fixed-fps 60 --quit-after 45
+}
+
+# The glue made before still names the old class.
+renamed_class() {
+    fresh renamed_class
+    sed -i 's/\bBall\b/Orb/g' game/src/*.blood tests/src/*.blood
+    expect 0 'r["classes"] == ["game.ball.Orb"] and "glue/src/glue.blood" in r["changed"]' check
+}
+
 compile_error() {
     fresh compile_error
     sed -i 's/{ s.mover.bounces }/{ "many" }/' game/src/ball.blood
@@ -304,7 +330,7 @@ dev_keeps_state() {
 
 scaffolds_and_runs
 echo "ok: scaffolds_and_runs"
-cases=(clean_clone compile_error missing_godot bad_toml trap_and_timeout user_edits_survive linked_runtime
+cases=(clean_clone guide_examples renamed_class compile_error missing_godot bad_toml trap_and_timeout user_edits_survive linked_runtime
     failing_game_tests dev_keeps_state)
 [[ $# -lt 2 ]] || cases=("${@:2}")
 pids=()

@@ -47,7 +47,7 @@ shape() { # dir lines
     cp "$root"/bindgen/probe/glue/src/glue.blood "$1/glue/src/glue.blood"
     printf -v body '    %s\n' "${calls[@]:0:$2}"
     printf 'namespace gd_game\n\npub fn run(node: gd.Node2D) needs { gd.Godot } {\n%s}\n' "$body" > "$1/game/src/game.blood"
-    sed -i '/^priv fn call(/,/^}/d; s/ctx_raw }.ret_str(call(slot, gd.handle(object)))/ctx_raw }.ret_nil()\n            play(gd.handle(object))/' "$1/glue/src/glue.blood"
+    sed -i '/^priv fn call(/,/^}/d; s/ctx_raw }.ret(bloodot.variant(call(slot, gd.handle(object))))/ctx_raw }.ret(.Nil)\n            play(gd.handle(object))/' "$1/glue/src/glue.blood"
     printf '\npriv fn play(node: gd.Node2D) needs { gd.Godot } { gd_game.run(node) }\n' >> "$1/glue/src/glue.blood"
 }
 

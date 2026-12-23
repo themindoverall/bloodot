@@ -1293,8 +1293,9 @@ uint64_t bloodot_event_object(uint64_t ctx_ptr) {
 
 uint64_t bloodot_args(uint64_t ctx_ptr) {
     BloodotCallContext *ctx = (BloodotCallContext *)(uintptr_t)ctx_ptr;
-    BloodotBytes *out = bloodot_out();
     uint32_t n = ctx ? ctx->arg_count : 0;
+    if (n == 0) return 0;
+    BloodotBytes *out = bloodot_out();
     bloodot_value_put_text(out, NULL, 0);
     memcpy(out->data, &n, 4);
     for (uint32_t i = 0; i < n; i++) {
